@@ -430,6 +430,21 @@ h1,h2,h3,h4{letter-spacing:-.015em}
 .energy small{font-size:11px;color:var(--muted)}
 .energy button[aria-pressed="true"]{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .energy button[aria-pressed="true"] small{color:var(--accent-ink)}
+.warn-txt{color:var(--warn)}
+.pill.sm{height:30px;padding:0 11px;font-size:13px}
+.fb{background:var(--surface-2);border-radius:12px;padding:10px 12px;display:flex;flex-direction:column;gap:10px}
+.fb-row{display:flex;flex-direction:column;gap:6px;font-size:12.5px;font-weight:600;color:var(--muted)}
+.fq{display:inline-block;min-width:38px;text-align:center;padding:2px 8px;border-radius:99px;background:var(--surface-2);font-weight:700;font-variant-numeric:tabular-nums}
+.fq.low{background:var(--warn-bg);color:var(--warn)}
+.fq.good{background:var(--good-bg);color:var(--good)}
+.fq.best{background:var(--accent);color:var(--accent-ink)}
+.ready{display:flex;flex-direction:column;gap:6px}
+.ready h3{font-size:19px}
+.ready ul{margin:0;padding-left:18px;color:var(--muted);font-size:13.5px;display:flex;flex-direction:column;gap:2px}
+.ready.ok h3{color:var(--good)}
+.ready.rest1{background:var(--gold-bg);box-shadow:none}
+.ready.rest2{background:var(--warn-bg);box-shadow:none}
+.ready.rest2 h3{color:var(--warn)}
 @media (prefers-reduced-motion:reduce){#intro{display:none}}
 </style>
 
@@ -453,6 +468,1347 @@ h1,h2,h3,h4{letter-spacing:-.015em}
 <div id="sheet" hidden></div>
 <div id="toast" hidden></div>
 
+<script>
+/* Muscle guide (range-of-motion model) */
+/*
+ * Liftbook — Muscle guide / range-of-motion model
+ * Self-contained, vanilla JS (ES2019), no dependencies.
+ *
+ *   RomModel.muscles                       -> ["Chest", "Back", ...]
+ *   RomModel.render(container, "Chest")    -> controller { setMuscle(name), setFunction(i), destroy() }
+ *   RomModel.render(container, "Chest", { fn: 1 })   start on the 2nd function card
+ *
+ * Calling render() again on the same container just swaps the muscle group.
+ * Styles are injected once; every class is prefixed "rom-". Colors come from the
+ * host page's CSS variables (with Liftbook's values as fallbacks).
+ */
+(function () {
+  'use strict';
+  if (window.RomModel) return;
+
+  var NS = 'http://www.w3.org/2000/svg';
+  var D2R = Math.PI / 180;
+
+  /* ------------------------------------------------------------------ *
+   * Skeletons
+   * Angles: 0 = pointing down the screen, 90 = right, 180 = up, -90 = left.
+   * Each segment's `rest` is its absolute angle when every ancestor is at rest.
+   * A pose gives ABSOLUTE angles; segments it leaves out follow their parent.
+   * `at` = [px along parent, px perpendicular to parent] from the parent's start.
+   * Perpendicular (+) = direction rotated from the segment's own direction:
+   *   upward torso: + is the front (side view) / screen-right (front view);
+   *   downward limb (side view): + is the back.
+   * ------------------------------------------------------------------ */
+  function LR(seg) {
+    var r = {};
+    for (var k in seg) r[k] = seg[k];
+    r.id = seg.id.replace(/L$/, 'R');
+    if (seg.p) r.p = seg.p.replace(/L$/, 'R');
+    r.rest = -seg.rest;
+    if (seg.at) r.at = [seg.at[0], -seg.at[1]];
+    return [seg, r];
+  }
+  function sk(list, draw) {
+    var segs = [], by = {};
+    (function flat(a) {
+      a.forEach(function (s) { if (Array.isArray(s)) flat(s); else { segs.push(s); by[s.id] = s; } });
+    })(list);
+    return { segs: segs, by: by, draw: draw };
+  }
+
+  var SK = {
+    side: sk([
+      { id: 'pelvis', rest: 180, len: 0, shape: 'ell', rx: 19, ry: 17 },
+      { id: 'thigh', p: 'pelvis', at: [-4, 0], rest: 0, len: 70, w: 24 },
+      { id: 'shin', p: 'thigh', at: [70, 0], rest: 0, len: 66, w: 18 },
+      { id: 'foot', p: 'shin', at: [66, 5], rest: 90, len: 27, w: 10 },
+      { id: 'torsoLo', p: 'pelvis', at: [0, 0], rest: 180, len: 44, w: 36 },
+      { id: 'torsoHi', p: 'torsoLo', at: [44, 0], rest: 180, len: 46, w: 39 },
+      { id: 'neck', p: 'torsoHi', at: [46, 2], rest: 180, len: 12, w: 13 },
+      { id: 'head', p: 'neck', at: [12, 0], rest: 180, len: 0, shape: 'head', r: 15, nose: 'perp' },
+      { id: 'upperArm', p: 'torsoHi', at: [38, -1], rest: 0, len: 52, w: 16 },
+      { id: 'forearm', p: 'upperArm', at: [52, 0], rest: 0, len: 46, w: 13 },
+      { id: 'hand', p: 'forearm', at: [46, 0], rest: 0, len: 10, w: 11 },
+      { id: 'fing1', p: 'hand', at: [10, 0], rest: 0, len: 8, w: 9 },
+      { id: 'fing2', p: 'fing1', at: [8, 0], rest: 0, len: 6, w: 8 }
+    ], ['thigh', 'shin', 'foot', 'pelvis', 'torsoLo', 'torsoHi', 'neck', 'head',
+        'upperArm', 'forearm', 'hand', 'fing1', 'fing2']),
+
+    front: sk([
+      { id: 'pelvis', rest: 180, len: 0, shape: 'poly', pts: [[-16, -24], [-16, 24], [2, 25], [2, -25]] },
+      LR({ id: 'thighL', p: 'pelvis', at: [-9, -13], rest: -2, len: 70, w: 23 }),
+      LR({ id: 'shinL', p: 'thighL', at: [70, 0], rest: 0, len: 66, w: 17 }),
+      LR({ id: 'footL', p: 'shinL', at: [66, 0], rest: -12, len: 11, w: 12 }),
+      { id: 'torsoLo', p: 'pelvis', at: [0, 0], rest: 180, len: 44, shape: 'poly', pts: [[-2, -24], [-2, 24], [44, 22], [44, -22]] },
+      { id: 'torsoHi', p: 'torsoLo', at: [44, 0], rest: 180, len: 46, shape: 'poly',
+        pts: [[-3, -22], [-3, 22], [34, 31], [45, 24], [45, -24], [34, -31]] },
+      { id: 'neck', p: 'torsoHi', at: [44, 0], rest: 180, len: 12, w: 15 },
+      { id: 'head', p: 'neck', at: [12, 0], rest: 180, len: 0, shape: 'head', r: 16 },
+      LR({ id: 'clavL', p: 'torsoHi', at: [40, 0], rest: -90, len: 30, w: 18 }),
+      LR({ id: 'upperArmL', p: 'clavL', at: [30, 0], rest: -6, len: 52, w: 15 }),
+      LR({ id: 'forearmL', p: 'upperArmL', at: [52, 0], rest: -3, len: 46, w: 12 }),
+      LR({ id: 'handL', p: 'forearmL', at: [46, 0], rest: -3, len: 12, w: 11 })
+    ], ['thighL', 'shinL', 'footL', 'thighR', 'shinR', 'footR', 'pelvis', 'torsoLo', 'torsoHi',
+        'neck', 'head', 'clavL', 'clavR', 'upperArmL', 'forearmL', 'handL', 'upperArmR', 'forearmR', 'handR']),
+
+    top: sk([
+      { id: 'trunk', rest: 180, len: 22, shape: 'ell', rx: 44, ry: 18 },
+      LR({ id: 'clavL', p: 'trunk', at: [10, 0], rest: -90, len: 34, w: 17 }),
+      LR({ id: 'upperArmL', p: 'clavL', at: [34, 0], rest: -90, len: 52, w: 15 }),
+      LR({ id: 'forearmL', p: 'upperArmL', at: [52, 0], rest: -90, len: 46, w: 12 }),
+      LR({ id: 'handL', p: 'forearmL', at: [46, 0], rest: -90, len: 12, w: 11 }),
+      { id: 'head', p: 'trunk', at: [12, 0], rest: 180, len: 0, shape: 'head', r: 14, hc: 0, nose: 'along' }
+    ], ['upperArmL', 'forearmL', 'handL', 'upperArmR', 'forearmR', 'handR', 'clavL', 'clavR', 'trunk', 'head']),
+
+    arm: sk([
+      { id: 'upperArm', rest: 0, len: 60, w: 22 },
+      { id: 'forearm', p: 'upperArm', at: [60, 0], rest: 0, len: 92, w: 18 },
+      { id: 'hand', p: 'forearm', at: [92, 0], rest: 0, len: 20, w: 17 },
+      { id: 'fing1', p: 'hand', at: [20, 0], rest: 0, len: 14, w: 13 },
+      { id: 'fing2', p: 'fing1', at: [14, 0], rest: 0, len: 11, w: 11 }
+    ], ['upperArm', 'forearm', 'hand', 'fing1', 'fing2']),
+
+    endon: sk([
+      { id: 'wrist', rest: 180, len: 0, shape: 'circ', r: 19, tone: 'dark' },
+      { id: 'hand', p: 'wrist', at: [0, 0], rest: 90, len: 84, w: 22, center: true },
+      { id: 'palm', p: 'hand', at: [16, 8], rest: 90, len: 50, w: 3, tone: 'ink' },
+      { id: 'thumb', p: 'hand', at: [78, 6], rest: 35, len: 17, w: 11 }
+    ], ['wrist', 'hand', 'palm', 'thumb'])
+  };
+
+  var VIEW_LABEL = {
+    side: 'Side view, facing right',
+    front: 'Front view',
+    top: 'Top-down view, facing up',
+    arm: 'Side view of the forearm',
+    endon: 'Hand seen end-on, elbow bent 90°'
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Content. Each function: n (name), act (joint action), bias, ex (examples),
+   * len (lengthened position), and an animation spec:
+   *   v: view, a/b: start/end pose (lev/levLab copied from the card: best-leverage slice of 0..1),
+   *   sym: mirror L-side keys to R, L: per-segment length override (foreshortening),
+   *   bands: [[pointA, pointB, width]] muscle lines (point = [seg, along px, perp px]),
+   *   hl: extra highlights {e:[seg,along,perp,rx,ry]} or {ring:[seg,along,perp,r]},
+   *   tr: tracked points for the motion arc, anchor: segment whose end stays put,
+   *   props: {l:[[x,y],...], w} lines / {r:[x,y,w,h]} rects, only/focus: draw/zoom subsets,
+   *   note: one-line caption.
+   * ------------------------------------------------------------------ */
+  var HAND_FOCUS = ['forearm', 'hand', 'fing1', 'fing2'];
+  var LEG_FOCUS = ['thigh', 'shin', 'foot'];
+  var LEG_ONLY = ['pelvis', 'thigh', 'shin', 'foot'];
+  var SEAT = [{ r: [-28, 15, 96, 9] }];
+
+  var DATA = [
+    {
+      name: 'Chest',
+      sum: 'The pecs pull the upper arm across and in front of the body. Fibers run in different directions, so the path of the arm decides which region works hardest.',
+      fns: [
+        {
+          n: 'Horizontal adduction',
+          act: 'Bring the upper arm across the front of the body at about shoulder height.',
+          bias: 'Mid / sternal pecs',
+          ex: ['Pec deck', 'Flat cable fly', 'Flat dumbbell press'],
+          lev: [0.19, 0.62], levLab: "side → 45° in front",
+          levTxt: "From the arm roughly in line with the torso to about 45° in front. Horizontal-adduction strength is highest with the arms out wide and fades as the hands meet.",
+          how: "Pec deck, or cable fly with the pulleys at chest height, so resistance peaks with the arms out to the sides. A dumbbell fly also peaks there and goes slack at the top.",
+          lenNote: "Limited evidence: a few studies hint at extra pec growth from long-length training, but it is not well established.",
+          anim: {
+            v: 'top', sym: 1, st: 'a', tr: ['handL', 'handR'],
+            a: { clavL: -82, upperArmL: -70, forearmL: -86, handL: -86 },
+            b: { clavL: -100, upperArmL: -175, forearmL: -195, handL: -195 },
+            bands: [[['trunk', 18, -12], ['upperArmL', 10, 4], 9]],
+            note: 'Arms sweep from wide to together in front of the chest.'
+          }
+        },
+        {
+          n: 'Low-to-high (adduction + flexion)',
+          act: 'Sweep the arm up and across: horizontal adduction combined with shoulder flexion.',
+          bias: 'Upper / clavicular head',
+          ex: ['Incline press (30–45°)', 'Low-to-high cable fly', 'Incline dumbbell fly'],
+          lev: [0.16, 0.56], levLab: "0–60° flexion",
+          levTxt: "Arm from by the side to about 60° of flexion (below shoulder height). The clavicular head's flexion moment arm is largest here and shrinks as the arm goes overhead (Ackland et al. 2008).",
+          how: "Set the pulleys low so the cable is perpendicular to the upper arm around chest height. An incline press (30–45°) loads this range.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: -25, forearm: -18, hand: -18 },
+            b: { upperArm: 128, forearm: 148, hand: 150 },
+            bands: [[['torsoHi', 43, 14], ['upperArm', 16, -6], 9]],
+            note: 'The arm also drifts toward the midline as it rises.'
+          }
+        },
+        {
+          n: 'High-to-low (shoulder extension)',
+          act: 'Pull the arm down and in, from above the head toward the hips.',
+          bias: 'Lower / costal (sternocostal) fibers',
+          ex: ['Dips (slight forward lean)', 'High-to-low cable fly', 'Lat pullover, top half of the ROM'],
+          lev: [0.0, 0.65], levLab: "overhead → 60°",
+          levTxt: "Arm from high (about 150° of flexion) down to about shoulder height. The sternocostal fibres' extension leverage is large with the arm raised and small near the side.",
+          how: "Set the pulleys high so the cable is perpendicular to the arm between head and shoulder height. Dips and decline presses load the lower part of that path.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: 150, forearm: 162, hand: 162 },
+            b: { upperArm: 12, forearm: 22, hand: 22 },
+            bands: [[['torsoHi', 14, 16], ['upperArm', 14, -6], 9]],
+            note: 'The arm also drifts toward the midline on the way down.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Back',
+      sum: 'The back pulls the arms down and back, moves the shoulder blades, and extends the spine.',
+      fns: [
+        {
+          n: 'Shoulder extension',
+          act: 'Pull the arm from overhead or in front, down to the side and behind the body.',
+          bias: 'Lats (with teres major)',
+          ex: ['Straight-arm cable pulldown', 'Machine or dumbbell pullover', 'Single-arm cable row, elbow to hip'],
+          lev: [0.24, 0.64], levLab: "120° → 45°",
+          levTxt: "Arm between about 120° and 45° of flexion (above the head to in front of the chest). The lats' extension moment arm is largest mid-range and small with the arm by the side.",
+          how: "Straight-arm pulldown or pullover set so the cable is perpendicular to the arm between forehead and chest height. On rows, start with the arm well forward.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: 165, forearm: 170, hand: 170 },
+            b: { upperArm: -22, forearm: -22, hand: -22 },
+            bands: [[['torsoLo', 10, -16], ['upperArm', 10, -4], 10]],
+            note: 'Elbow stays almost straight; the arm travels in front of the body.'
+          }
+        },
+        {
+          n: 'Shoulder adduction',
+          act: 'Pull the arm down from out to the side toward the ribs.',
+          bias: 'Lats (outer / lower fibers)',
+          ex: ['Lat pulldown (wide or neutral grip)', 'Pull-up / assisted pull-up', 'Single-arm cable pulldown'],
+          lev: [0.33, 0.89], levLab: "120° → 45°",
+          levTxt: "Arm between about 120° and 45° of abduction. The lats have poor adduction leverage fully overhead and the best leverage through the middle.",
+          how: "Pulldowns and pull-ups are hardest through the middle. A single-arm cable pulldown from wide and slightly in front keeps tension there.",
+          anim: {
+            v: 'front', sym: 1, st: 'a', tr: ['handL', 'handR'],
+            a: { clavL: -102, upperArmL: -165, forearmL: -172, handL: -172 },
+            b: { clavL: -85, upperArmL: -30, forearmL: -178, handL: -178 },
+            bands: [[['torsoLo', 16, -21], ['upperArmL', 8, -5], 9]],
+            note: 'Elbows drive down to the sides, like a pulldown.'
+          }
+        },
+        {
+          n: 'Scapular retraction',
+          act: 'Squeeze the shoulder blades back toward the spine as the elbows travel back.',
+          bias: 'Mid traps & rhomboids',
+          ex: ['Chest-supported row (elbows ~45°)', 'Seated cable row, wide grip', 'Inverted row'],
+          lev: [0.45, 1.0], levLab: "elbows past the torso",
+          levTxt: "There is little direct moment-arm data. The fibres run nearly horizontally, so they pull best as the elbows travel from beside the torso to behind it.",
+          how: "Chest-supported or cable rows with the elbows about 45–70° out from the body, pausing with the shoulder blades squeezed.",
+          anim: {
+            v: 'top', sym: 1, st: 'a', tr: ['handL', 'handR'],
+            a: { clavL: -110, upperArmL: -178, forearmL: -180, handL: -180 },
+            b: { clavL: -72, upperArmL: -25, forearmL: -178, handL: -178 },
+            bands: [[['trunk', 2, -6], ['clavL', 30, -7], 8]],
+            note: 'Watch the shoulders: they travel forward, then pinch back.'
+          }
+        },
+        {
+          n: 'Scapular elevation',
+          act: 'Lift the shoulder blades up toward the ears.',
+          bias: 'Upper traps (levator scapulae assists)',
+          ex: ['Dumbbell shrug', 'Cable shrug', "Farmer's carry / heavy holds"],
+          lev: [0.0, 1.0], levLab: "whole range",
+          levTxt: "Moment-arm data are scarce. A shrug's short path is loaded fairly evenly.",
+          how: "Use a load you control, then add a 1 s hold at the top. Cables from low pulleys beside you keep the pull vertical.",
+          anim: {
+            v: 'front', sym: 1, st: 'a', tr: ['handL', 'handR'],
+            a: { clavL: -84, upperArmL: -3, forearmL: -3, handL: -3 },
+            b: { clavL: -112, upperArmL: -3, forearmL: -3, handL: -3 },
+            bands: [[['neck', 6, -6], ['clavL', 22, 6], 8]],
+            note: 'Arms stay straight; only the shoulders move.'
+          }
+        },
+        {
+          n: 'Spinal extension',
+          act: 'Straighten the spine from rounded to upright.',
+          bias: 'Spinal erectors',
+          ex: ['45° back extension (round, then extend)', 'Reverse hyper', 'RDL / deadlift (held isometrically)'],
+          lev: [0.0, 0.5], levLab: "flexed half",
+          levTxt: "Lumbar extension strength is highest with the trunk flexed and drops as you reach upright (Graves et al. 1990).",
+          how: "A 45° back extension or reverse hyper is hardest near the bottom. Load it conservatively.",
+          anim: {
+            v: 'side', st: 'a', tr: ['neck'], anchor: 'foot',
+            a: { pelvis: 120, torsoLo: 92, torsoHi: 40, thigh: -45, shin: -45, upperArm: -125, forearm: 10, hand: 10 },
+            b: { pelvis: 135, torsoLo: 135, torsoHi: 137, thigh: -45, shin: -45, upperArm: -28, forearm: 107, hand: 107 },
+            props: [{ l: [[79, -74], [99, -93]], w: 14 }],
+            bands: [[['torsoLo', 4, -15], ['torsoHi', 40, -16], 10]],
+            note: '45° back extension, arms folded. The spine curls and uncurls, not just the hips.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Shoulders',
+      sum: 'The deltoid lifts the arm. The front head raises it forward, the side head raises it out to the side.',
+      fns: [
+        {
+          n: 'Shoulder flexion',
+          act: 'Raise the arm forward and up in front of the body.',
+          bias: 'Front (anterior) delt',
+          ex: ['Cable front raise, cable behind you', 'Dumbbell front raise', 'Overhead or incline press'],
+          lev: [0.66, 1.0], levLab: "60–110°",
+          levTxt: "The front delt's flexion moment arm grows as the arm rises and is largest around 60–110° of flexion.",
+          how: "A dumbbell front raise, or a cable raise from a low pulley behind you, is hardest near shoulder height.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: -28, forearm: -25, hand: -25 },
+            b: { upperArm: 105, forearm: 108, hand: 108 },
+            bands: [[['torsoHi', 43, 13], ['upperArm', 18, -6], 9]],
+            note: 'From behind the hip to just above shoulder height.'
+          }
+        },
+        {
+          n: 'Shoulder abduction',
+          act: 'Raise the arm out to the side, away from the body.',
+          bias: 'Side (lateral) delt',
+          ex: ['Cable lateral raise, cable behind the body', 'Dumbbell lateral raise', 'Machine lateral raise'],
+          lev: [0.65, 1.0], levLab: "60–100°",
+          levTxt: "The side delt's abduction moment arm grows with abduction and is largest around 60–100°, near shoulder height.",
+          how: "Dumbbell laterals already peak at shoulder height. With cables, set the pulley around hip height so the cable is perpendicular to the arm near the top.",
+          anim: {
+            v: 'front', st: 'a', tr: ['handL'],
+            a: { clavL: -90, upperArmL: 14, forearmL: 12, handL: 12 },
+            b: { clavL: -97, upperArmL: -100, forearmL: -102, handL: -102 },
+            bands: [[['clavL', 27, 6], ['upperArmL', 22, 7], 9]],
+            note: 'One arm shown; it starts slightly across the body.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Rear Delts',
+      sum: 'The rear delt pulls the arm back when it is out in front or to the side, and helps rotate the arm outward.',
+      fns: [
+        {
+          n: 'Horizontal abduction',
+          act: 'Pull the arm back from in front of the chest out to the side, at about shoulder height.',
+          bias: 'Rear (posterior) delt',
+          ex: ['Reverse pec deck', 'Cable reverse fly, cables crossed', 'Rear-delt row, elbows wide'],
+          lev: [0.39, 0.91], levLab: "60° in front → side",
+          levTxt: "Arm from about 60° in front of the body to in line with the torso. Posterior-delt leverage is best through this middle part.",
+          how: "Reverse pec deck, or cables at shoulder height. Finish at the torso line; going far behind adds little.",
+          anim: {
+            v: 'top', sym: 1, st: 'a', tr: ['handL', 'handR'],
+            a: { clavL: -104, upperArmL: -195, forearmL: -195, handL: -195 },
+            b: { clavL: -80, upperArmL: -80, forearmL: -80, handL: -80 },
+            bands: [[['clavL', 30, -6], ['upperArmL', 14, -5], 9]],
+            note: 'The reverse of a fly: arms open from crossed to wide.'
+          }
+        },
+        {
+          n: 'External rotation',
+          act: 'With the elbow bent 90° at your side, rotate the forearm outward, away from the stomach.',
+          bias: 'Rear delt + rotator cuff (infraspinatus, teres minor)',
+          ex: ['Cable external rotation', 'Side-lying dumbbell external rotation', 'Face pull, finishing hands-back'],
+          lev: [0.1, 0.48], levLab: "in-rotated → neutral",
+          levTxt: "The rotator cuff's external-rotation moment arm changes little. Strength is highest from slight internal rotation to neutral.",
+          how: "Stand side-on to a cable at elbow height so the cable is perpendicular to the forearm near neutral.",
+          anim: {
+            v: 'top', st: 'a', tr: ['handL'],
+            a: { upperArmL: -20, forearmL: 140, handL: 140, upperArmR: 20, forearmR: 180, handR: 180 },
+            b: { upperArmL: -20, forearmL: 245, handL: 245, upperArmR: 20, forearmR: 180, handR: 180 },
+            L: { upperArmL: 7, upperArmR: 7 },
+            over: ['upperArmL', 'forearmL', 'handL', 'upperArmR', 'forearmR', 'handR'],
+            hl: [{ e: ['clavL', 30, -8, 7, 5] }],
+            note: 'Elbows at the sides; only the forearm swings.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Biceps',
+      sum: 'The biceps bends the elbow and turns the palm up. The long head also crosses the shoulder; the brachialis only bends the elbow.',
+      fns: [
+        {
+          n: 'Elbow flexion',
+          act: 'Bend the elbow, bringing the hand toward the shoulder.',
+          bias: 'Both biceps heads (plus brachialis)',
+          ex: ['Preacher curl', 'Cable curl', 'Barbell / EZ-bar curl'],
+          lev: [0.4, 0.74], levLab: "60–110°",
+          levTxt: "About 60–110° of elbow flexion. The biceps moment arm peaks near 90–100° (Murray et al. 1995).",
+          how: "Standing dumbbell or barbell curls are hardest at 90°. On a cable, stand so the cable is perpendicular to the forearm at about 90°. A preacher curl shifts the hardest point earlier, toward about 45°.",
+          lenNote: "Some support: curls trained in the initial (long-length) half of the range grew the elbow flexors as much as or more than other ranges (Sato et al. 2021; Pedrosa et al. 2023).",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: 2, forearm: 2, hand: 2 },
+            b: { upperArm: 6, forearm: 148, hand: 152 },
+            bands: [[['torsoHi', 44, 7], ['forearm', 7, -5], 10]],
+            note: 'Upper arm stays still at the side.'
+          }
+        },
+        {
+          n: 'Forearm supination',
+          act: 'Rotate the forearm so the palm turns from facing down to facing up.',
+          bias: 'Biceps, both heads (brachialis can’t do this)',
+          ex: ['Dumbbell curl, rotating palm-up as you lift', 'Single-arm cable curl, supinated finish', 'Dumbbell preacher curl, supinate at the top'],
+          lev: [0.0, 0.5], levLab: "palm down → thumb up",
+          levTxt: "Biceps supination leverage is best from palm-down to thumb-up, with the elbow bent about 90°.",
+          how: "Start a dumbbell curl with a neutral grip and turn the palm up as the elbow passes 90°.",
+          anim: {
+            v: 'endon', st: 'a', tr: ['thumb'],
+            a: { hand: 90 },
+            b: { hand: 262 },
+            hl: [{ ring: ['wrist', 0, 0, 23] }],
+            note: 'Dark line = palm. The forearm rotates; the elbow does not move.'
+          }
+        },
+        {
+          n: 'Long head bias (arm behind)',
+          act: 'The long head also crosses the shoulder. Curling with the arm behind you keeps it at a longer length while the elbow does the same job.',
+          bias: 'Long (outer) head',
+          ex: ['Incline dumbbell curl', 'Bayesian cable curl (cable behind you)', 'Behind-the-body cable curl'],
+          lev: [0.41, 0.76], levLab: "60–110°",
+          levTxt: "Elbow leverage is the same as any curl, about 60–110°. The long head's own leverage at the shoulder is small.",
+          how: "Incline dumbbell curl or Bayesian cable curl, with the cable perpendicular to the forearm near 90°.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: -35, forearm: -35, hand: -35 },
+            b: { upperArm: -35, forearm: 110, hand: 114 },
+            bands: [[['torsoHi', 46, 4], ['forearm', 7, -5], 10]],
+            note: 'Incline curl: the upper arm stays behind the body.'
+          }
+        },
+        {
+          n: 'Neutral / overhand elbow flexion',
+          act: 'Bend the elbow with the thumbs up (hammer) or palms down (reverse grip).',
+          bias: 'Brachialis & brachioradialis (biceps less active)',
+          ex: ['Hammer curl', 'Reverse (overhand) curl', 'Cross-body hammer curl'],
+          lev: [0.47, 0.81], levLab: "70–120°",
+          levTxt: "The brachialis moment arm peaks near 90–100° and the brachioradialis a little later, around 100–120°.",
+          how: "Hammer or reverse curls are hardest when the forearm is horizontal. On a cable, set it perpendicular to the forearm at about 90–100°.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: 2, forearm: 2, hand: 2 },
+            b: { upperArm: 6, forearm: 148, hand: 152 },
+            bands: [[['upperArm', 24, -7], ['forearm', 8, -5], 10], [['upperArm', 40, -6], ['forearm', 40, -3], 6]],
+            note: 'Thumbs up or palms down. Lines: brachialis and brachioradialis.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Triceps',
+      sum: 'The triceps straightens the elbow. The long head also crosses the shoulder, so arm position changes its length.',
+      fns: [
+        {
+          n: 'Elbow extension',
+          act: 'Straighten the elbow from bent to locked out.',
+          bias: 'Lateral & medial heads (all heads work)',
+          ex: ['Cable pushdown', 'Close-grip bench / dips', 'Skull crusher'],
+          lev: [0.37, 0.58], levLab: "60–90° bend",
+          levTxt: "Elbow-extension strength peaks around 60–90° of elbow bend. The triceps moment arm itself changes little.",
+          how: "For pushdowns, stand so the cable is perpendicular to the forearm near 90°. Skull crushers are hardest when the forearm is horizontal.",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: 6, forearm: 150, hand: 150 },
+            b: { upperArm: 4, forearm: 2, hand: 2 },
+            bands: [[['upperArm', 12, 8], ['forearm', -8, 0], 10]],
+            note: 'Arm at the side, like a pushdown.'
+          }
+        },
+        {
+          n: 'Overhead extension (long head)',
+          act: 'Straighten the elbow with the arm overhead. The long head also crosses the shoulder, so the overhead position keeps it long.',
+          bias: 'Long head',
+          ex: ['Overhead cable extension', 'Overhead dumbbell extension', 'Skull crusher to behind the head'],
+          lev: [0.48, 0.68], levLab: "60–90° bend",
+          levTxt: "Elbow leverage is the same as for pushdowns, peaking around 60–90° of bend. With the arm overhead, the long head stays long through the rep.",
+          how: "Overhead cable extension facing away from a low pulley, so the cable is perpendicular to the forearm near 90°.",
+          lenNote: "Supported: overhead extensions grew the long head, and the triceps overall, roughly 40% more than pushdowns (Maeo et al. 2023).",
+          anim: {
+            v: 'side', st: 'a', tr: ['hand'],
+            a: { upperArm: 166, forearm: 328, hand: 328 },
+            b: { upperArm: 166, forearm: 178, hand: 178 },
+            bands: [[['torsoHi', 36, -15], ['forearm', -8, 0], 10]],
+            note: 'The upper arm stays overhead; only the forearm moves.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Quads',
+      sum: 'The quads straighten the knee. Only the rectus femoris also crosses the hip.',
+      fns: [
+        {
+          n: 'Knee extension',
+          act: 'Straighten the knee from bent to locked out.',
+          bias: 'Vasti (lateralis, medialis, intermedius)',
+          ex: ['Leg extension', 'Hack squat / deep squat', 'Leg press, full depth'],
+          lev: [0.25, 0.54], levLab: "50–80° bend",
+          levTxt: "Knee-extension torque peaks around 60–70° of knee bend. The patellar-tendon moment arm is largest a little straighter (about 20–60°).",
+          how: "Use a leg extension whose cam is hardest near 60–70°. Squats and hack squats are hardest in the bottom half.",
+          lenNote: "Supported: leg extensions trained in the long-length (bent-knee) part of the range grew the quads more than the short part (Pedrosa et al. 2022).",
+          anim: {
+            v: 'side', st: 'a', tr: ['foot'],
+            a: { thigh: 90, shin: -15, upperArm: 8, forearm: 8, hand: 8 },
+            b: { thigh: 90, shin: 86, upperArm: 8, forearm: 8, hand: 8 },
+            props: SEAT.concat([{ l: [[-24, 10], [-30, -92]], w: 8 }]),
+            bands: [[['thigh', 12, -9], ['shin', 8, -6], 10]],
+            note: 'Seated leg extension, upright back.'
+          }
+        },
+        {
+          n: 'Hip flexion + knee extension (rectus femoris)',
+          act: 'The rectus femoris lifts the thigh and straightens the knee. Leaning back keeps it at a longer length while the knee extends.',
+          bias: 'Rectus femoris',
+          ex: ['Reclined leg extension (seat back down)', 'Sissy squat', 'Reverse Nordic'],
+          lev: [0.25, 0.54], levLab: "50–80° bend",
+          levTxt: "Knee leverage is the same as for the vasti, peaking around 60–70°. Reclining the hip only changes the rectus femoris's length.",
+          how: "Lower the leg-extension backrest or lean back, keeping the hardest point around 60–70° of knee bend.",
+          lenNote: "Supported: leg extensions done with the hip extended (lying back) grew the rectus femoris more than seated ones (Maeo et al.).",
+          anim: {
+            v: 'side', st: 'a', tr: ['foot'],
+            a: { pelvis: 206, thigh: 90, shin: -15, upperArm: 12, forearm: 12, hand: 12 },
+            b: { pelvis: 206, thigh: 90, shin: 86, upperArm: 12, forearm: 12, hand: 12 },
+            props: SEAT.concat([{ l: [[-18, 12], [-64, -78]], w: 8 }]),
+            bands: [[['pelvis', 4, 15], ['shin', 8, -6], 10]],
+            note: 'Same movement as above, torso reclined.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Hamstrings',
+      sum: 'The hamstrings bend the knee and extend the hip. Most cross both joints.',
+      fns: [
+        {
+          n: 'Knee flexion',
+          act: 'Bend the knee, pulling the heel toward the glutes.',
+          bias: 'All hamstrings (short head of biceps femoris only does this)',
+          ex: ['Seated leg curl (preferred)', 'Lying leg curl', 'Nordic curl'],
+          lev: [0.13, 0.38], levLab: "15–45° bend",
+          levTxt: "Knee-flexion torque peaks with the knee fairly straight, roughly 15–45° of bend.",
+          how: "Pick a curl machine whose cam is hardest early in the rep. On a cable, stand so the cable is perpendicular to the shin near 30°.",
+          lenNote: "Supported: seated leg curls (hip flexed) grew the hamstrings more than lying curls (Maeo et al. 2021).",
+          anim: {
+            v: 'side', st: 'a', tr: ['foot'],
+            a: { pelvis: 166, thigh: 88, shin: 82, upperArm: 8, forearm: 8, hand: 8 },
+            b: { pelvis: 166, thigh: 88, shin: -22, upperArm: 8, forearm: 8, hand: 8 },
+            props: SEAT.concat([{ l: [[-24, 10], [-44, -88]], w: 8 }]),
+            bands: [[['pelvis', -9, -12], ['shin', 9, 7], 10]],
+            note: 'Seated curl, torso leaning slightly forward.'
+          }
+        },
+        {
+          n: 'Hip extension',
+          act: 'Drive the hips forward out of a hinge, bringing the torso upright.',
+          bias: 'Semitendinosus, semimembranosus, long head of biceps femoris',
+          ex: ['Romanian deadlift', 'Stiff-leg deadlift', '45° back extension, hamstring bias'],
+          lev: [0.13, 0.63], levLab: "hip 70° → 30°",
+          levTxt: "For the hamstrings, hip-extension leverage is best with the hip clearly flexed (about 30–70°) and weaker near upright.",
+          how: "RDLs and 45° back extensions are hardest in the bottom half. There's little load near lockout, so you can stop just short of upright.",
+          anim: {
+            v: 'side', st: 'a', tr: ['neck'], anchor: 'foot',
+            a: { pelvis: 100, thigh: 12, shin: -3, foot: 90, upperArm: 2, forearm: 2, hand: 2 },
+            b: { pelvis: 180, thigh: 1, shin: -1, foot: 90, upperArm: 0, forearm: 0, hand: 0 },
+            bands: [[['pelvis', -9, -12], ['shin', 9, 7], 10]],
+            note: 'Romanian deadlift: the spine stays neutral, the hips hinge.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Glutes',
+      sum: 'Glute max extends and externally rotates the hip; glute med and min pull the leg out to the side.',
+      fns: [
+        {
+          n: 'Hip extension',
+          act: 'Drive the thigh back from a deep, hip-flexed position.',
+          bias: 'Glute max',
+          ex: ['Deep squat / Bulgarian split squat', 'Hip thrust', '45° back extension, glute bias'],
+          lev: [0.61, 1.0], levLab: "hip 45° → 0°",
+          levTxt: "Glute max's extension moment arm is largest from about 45° of hip flexion to neutral and shrinks in deep flexion (Németh & Ohlsén 1985).",
+          how: "Hip thrusts and glute-biased back extensions are hardest near lockout. Squats load it mostly at the bottom, where its leverage is lower.",
+          lenNote: "Some support: full-depth squats grew the glutes more than half squats (Kubo et al. 2019).",
+          anim: {
+            v: 'side', st: 'a', tr: ['pelvis'], anchor: 'foot',
+            a: { pelvis: 138, thigh: 74, shin: -30, foot: 90, upperArm: 30, forearm: 165, hand: 165 },
+            b: { pelvis: 180, thigh: 0, shin: 0, foot: 90, upperArm: 12, forearm: 160, hand: 160 },
+            bands: [[['pelvis', 6, -16], ['thigh', 24, 10], 11]],
+            note: 'Goblet squat, rising out of the hole.'
+          }
+        },
+        {
+          n: 'Hip abduction',
+          act: 'Move the leg out to the side, away from the midline.',
+          bias: 'Glute med & min (upper glute max)',
+          ex: ['Machine hip abduction, leaning forward', 'Cable hip abduction', 'Side-lying hip abduction'],
+          lev: [0.13, 0.57], levLab: "0–20°",
+          levTxt: "Glute med's abduction leverage is best from neutral to about 20° of abduction and drops further out.",
+          how: "Cable abduction from a low pulley on the other side, or a machine that's hardest near the start.",
+          anim: {
+            v: 'front', st: 'a', tr: ['footL'],
+            a: { thighL: 6, shinL: 6 },
+            b: { thighL: -40, shinL: -40 },
+            bands: [[['pelvis', -2, -23], ['thighL', 8, 9], 10]],
+            note: 'One leg shown; the other stays planted.'
+          }
+        },
+        {
+          n: 'Hip external rotation',
+          act: 'Rotate the thigh outward. Seated with the knee bent, that swings the foot in toward the other leg.',
+          bias: 'Glute max & deep rotators (piriformis and others)',
+          ex: ['Seated cable hip external rotation', 'Clamshell', '90/90 hip rotation'],
+          lev: [0.45, 0.9], levLab: "near neutral",
+          levTxt: "Data are limited. The rotators work best around neutral rotation; with the hip flexed (seated), the deep rotators take a larger share.",
+          how: "Seated or standing cable hip rotation, with the cable perpendicular to the shin near neutral.",
+          anim: {
+            v: 'front', st: 'a', tr: ['footL'],
+            a: { thighL: -6, shinL: -38, thighR: 6, shinR: 4 },
+            b: { thighL: -6, shinL: 18, thighR: 6, shinR: 4 },
+            L: { thighL: 12, thighR: 12 },
+            props: [{ r: [-60, -14, 120, 24] }],
+            hl: [{ e: ['pelvis', -6, -21, 8, 12] }],
+            note: 'Seated, facing you. Thigh points at you; the shin swings.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Calves',
+      sum: 'The calves point the foot (plantarflexion). Knee angle decides which muscle does most of the work.',
+      fns: [
+        {
+          n: 'Plantarflexion, knee straight',
+          act: 'Rise onto the balls of the feet with the knees straight.',
+          bias: 'Gastrocnemius (crosses the knee)',
+          ex: ['Standing calf raise', 'Leg-press calf raise', 'Smith machine calf raise'],
+          lev: [0.42, 1.0], levLab: "heel level → up",
+          levTxt: "The Achilles moment arm (leverage) grows as you rise onto the toes. The muscle itself is strongest with the heel low.",
+          how: "Use a full range on standing or leg-press raises, with a brief hold at the top.",
+          lenNote: "Supported: bottom-half (long-length) partials grew the gastrocnemius more than full or top-half reps (Kassiano et al. 2023).",
+          anim: {
+            v: 'side', st: 'a', tr: [['foot', 0, 0]], anchor: 'foot', focus: LEG_FOCUS, only: LEG_ONLY,
+            a: { thigh: 0, shin: 0, foot: 118 },
+            b: { thigh: 0, shin: 0, foot: 52 },
+            props: [{ r: [-11, 5, 56, 44] }],
+            bands: [[['thigh', 62, 8], ['foot', 0, 2], 9]],
+            note: 'Ball of the foot on a step; the heel drops and rises.'
+          }
+        },
+        {
+          n: 'Plantarflexion, knee bent',
+          act: 'Rise onto the balls of the feet with the knees bent about 90°.',
+          bias: 'Soleus (gastrocnemius is slack)',
+          ex: ['Seated calf raise', 'Bent-knee calf raise on the leg press', 'Bent-knee Smith calf raise'],
+          lev: [0.44, 1.0], levLab: "heel level → up",
+          levTxt: "As with the gastrocnemius, the Achilles moment arm grows as the heel rises.",
+          how: "Seated calf raise through a full range, with a controlled hold at the top.",
+          anim: {
+            v: 'side', st: 'a', tr: [['foot', 0, 0]], anchor: 'foot', focus: LEG_FOCUS, only: LEG_ONLY,
+            a: { thigh: 90, shin: 0, foot: 118, upperArm: 30, forearm: 70, hand: 70 },
+            b: { thigh: 113, shin: 6, foot: 55, upperArm: 30, forearm: 70, hand: 70 },
+            props: [{ r: [-11, 5, 56, 44] }],
+            bands: [[['shin', 10, 8], ['foot', 0, 2], 9]],
+            note: 'Seated calf raise: the pad on the knee rises with the heel.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Abs',
+      sum: 'The abs curl the spine, tilt the pelvis back, and rotate or side-bend the trunk.',
+      fns: [
+        {
+          n: 'Spinal flexion',
+          act: 'Curl the rib cage down toward the pelvis.',
+          bias: 'Rectus abdominis (upper emphasis)',
+          ex: ['Cable crunch', 'Machine crunch', 'Stability-ball crunch, starting arched'],
+          lev: [0.2, 0.8], levLab: "mid-range",
+          levTxt: "There is little direct data. Rectus abdominis leverage changes only modestly with spine angle.",
+          how: "Cable crunch with a high anchor, so the cable pulls roughly perpendicular to the trunk mid-rep.",
+          anim: {
+            v: 'side', st: 'a', tr: ['neck'],
+            a: { torsoLo: 186, torsoHi: 196, upperArm: 36, forearm: 176, hand: 176 },
+            b: { torsoLo: 166, torsoHi: 122, upperArm: -38, forearm: 102, hand: 102 },
+            bands: [[['torsoLo', 2, 17], ['torsoHi', 34, 18], 10]],
+            note: 'The spine curls; the hips stay put.'
+          }
+        },
+        {
+          n: 'Posterior pelvic tilt',
+          act: 'Curl the pelvis up toward the ribs, lifting the hips off the floor.',
+          bias: 'Rectus abdominis (lower emphasis)',
+          ex: ['Reverse crunch', 'Hanging knee / leg raise with a pelvic curl', 'Lying leg-hip raise'],
+          lev: [0.3, 0.8], levLab: "mid-range",
+          levTxt: "There is little direct data on pelvic-tilt leverage.",
+          how: "Curl the pelvis instead of swinging the legs. Incline the bench to add load.",
+          anim: {
+            v: 'side', st: 'a', tr: ['thigh'], anchor: 'torsoHi',
+            a: { pelvis: 256, torsoLo: 268, torsoHi: 270, thigh: 180, shin: 90, upperArm: 90, forearm: 90, hand: 90 },
+            b: { pelvis: 305, torsoLo: 286, torsoHi: 268, thigh: 222, shin: 128, upperArm: 90, forearm: 90, hand: 90 },
+            props: [{ l: [[-60, 20], [175, 20]], w: 4 }],
+            bands: [[['pelvis', -6, 15], ['torsoHi', 22, 18], 10]],
+            note: 'Lying reverse crunch: the knees come in because the pelvis curls.'
+          }
+        },
+        {
+          n: 'Rotation & side bending',
+          act: 'Rotate the trunk, or bend it to the side.',
+          bias: 'Obliques (internal & external)',
+          ex: ['Cable woodchop', 'Dumbbell or 45° side bend', 'Cable crunch with a twist'],
+          lev: [0.3, 0.75], levLab: "around upright",
+          levTxt: "There is little direct data. Oblique leverage is reasonable around upright.",
+          how: "Woodchops or side bends with the cable perpendicular to the trunk near upright.",
+          anim: {
+            v: 'front', st: 'a', tr: ['neck'],
+            a: { torsoLo: 172, torsoHi: 154, upperArmL: -3, forearmL: -3, handL: -3, upperArmR: 3, forearmR: 3, handR: 3 },
+            b: { torsoLo: 187, torsoHi: 204, upperArmL: -3, forearmL: -3, handL: -3, upperArmR: 3, forearmR: 3, handR: 3 },
+            bands: [[['torsoLo', 8, -23], ['torsoHi', 34, -28], 10]],
+            note: 'Side bend shown; the highlighted side is working.'
+          }
+        }
+      ]
+    },
+    {
+      name: 'Forearms',
+      sum: 'Forearm flexors and extensors move the wrist and close the hand.',
+      fns: [
+        {
+          n: 'Wrist flexion',
+          act: 'Curl the palm toward the inside of the forearm.',
+          bias: 'Wrist flexors (palm side of the forearm)',
+          ex: ['Wrist curl, palm up', 'Behind-the-back barbell wrist curl', 'Cable wrist curl'],
+          lev: [0.5, 0.75], levLab: "0–30° flexion",
+          levTxt: "Wrist-flexion torque is highest from neutral to about 30° of flexion.",
+          how: "Wrist curls with the forearm flat, so the bar is hardest around neutral.",
+          anim: {
+            v: 'arm', st: 'a', tr: ['fing2'], anchor: 'upperArm', focus: HAND_FOCUS,
+            a: { upperArm: 20, forearm: 90, hand: 30, fing1: 30, fing2: 30 },
+            b: { upperArm: 20, forearm: 90, hand: 150, fing1: 160, fing2: 165 },
+            props: [{ r: [-26, 9, 112, 18] }],
+            bands: [[['forearm', 8, -10], ['hand', 10, -7], 8]],
+            note: 'Palm up, forearm resting on a bench.'
+          }
+        },
+        {
+          n: 'Wrist extension',
+          act: 'Lift the back of the hand toward the top of the forearm.',
+          bias: 'Wrist extensors (back of the forearm)',
+          ex: ['Reverse wrist curl, palm down', 'Reverse curl', 'Wrist roller'],
+          lev: [0.44, 0.72], levLab: "near neutral",
+          levTxt: "Wrist-extension torque is highest around neutral to slightly extended.",
+          how: "Reverse wrist curls with the forearm flat, moving through neutral.",
+          anim: {
+            v: 'arm', st: 'a', tr: ['fing2'], anchor: 'upperArm', focus: HAND_FOCUS,
+            a: { upperArm: 20, forearm: 90, hand: 32, fing1: 12, fing2: -8 },
+            b: { upperArm: 20, forearm: 90, hand: 140, fing1: 138, fing2: 132 },
+            props: [{ r: [-26, 9, 112, 18] }],
+            bands: [[['forearm', 8, -10], ['hand', 10, -7], 8]],
+            note: 'Palm down, forearm resting on a bench.'
+          }
+        },
+        {
+          n: 'Grip (finger flexion)',
+          act: 'Close the fingers into a fist and hold.',
+          bias: 'Finger flexors (deep & superficial)',
+          ex: ["Heavy holds / farmer's carry", 'Hand gripper', 'Finger curls'],
+          lev: [0.35, 0.75], levLab: "mid-closure",
+          levTxt: "Grip force is highest with the wrist slightly extended (about 20–30°) and a mid-sized handle (about 5–6 cm).",
+          how: "Hold heavy implements with a neutral to slightly extended wrist. Skip fat grips when the goal is maximum load.",
+          anim: {
+            v: 'arm', st: 'a', tr: ['fing2'], anchor: 'upperArm', focus: HAND_FOCUS,
+            a: { upperArm: 20, forearm: 90, hand: 78, fing1: 78, fing2: 78 },
+            b: { upperArm: 20, forearm: 90, hand: 96, fing1: 185, fing2: 265 },
+            props: [{ r: [-26, 9, 112, 18] }],
+            bands: [[['forearm', 8, -10], ['fing1', 2, -6], 8]],
+            note: 'Palm up; the fingers curl into the palm.'
+          }
+        }
+      ]
+    }
+  ];
+
+  /* ------------------------------------------------------------------ *
+   * Kinematics
+   * ------------------------------------------------------------------ */
+  function mirrorKey(k) { return /L$/.test(k) ? k.replace(/L$/, 'R') : k; }
+
+  function prep(anim) {
+    if (anim._ok) return anim;
+    anim.a = anim.a || {}; anim.b = anim.b || {}; anim.L = anim.L || {};
+    anim.bands = anim.bands || []; anim.hl = anim.hl || []; anim.props = anim.props || [];
+    if (anim.sym) {
+      [anim.a, anim.b].forEach(function (p) {
+        Object.keys(p).forEach(function (k) {
+          var r = mirrorKey(k);
+          if (r !== k && p[r] == null) p[r] = -p[k];
+        });
+      });
+      Object.keys(anim.L).forEach(function (k) { var r = mirrorKey(k); if (r !== k && anim.L[r] == null) anim.L[r] = anim.L[k]; });
+      anim.bands = anim.bands.concat(anim.bands.map(function (b) {
+        return [[mirrorKey(b[0][0]), b[0][1], -b[0][2]], [mirrorKey(b[1][0]), b[1][1], -b[1][2]], b[2]];
+      }));
+    }
+    anim._ok = true;
+    return anim;
+  }
+
+  function lerpPose(an, s) {
+    var o = {}, k, va, vb;
+    for (k in an.a) o[k] = 1;
+    for (k in an.b) o[k] = 1;
+    for (k in o) {
+      va = an.a[k]; vb = an.b[k];
+      if (va == null) va = vb;
+      if (vb == null) vb = va;
+      o[k] = va + (vb - va) * s;
+    }
+    return o;
+  }
+
+  function solve(skel, pose, L) {
+    var P = {};
+    skel.segs.forEach(function (g) {
+      var spec = pose[g.id];
+      var len = L[g.id] != null ? L[g.id] : g.len;
+      var abs, x = 0, y = 0;
+      if (!g.p) {
+        abs = spec != null ? spec : g.rest;
+      } else {
+        var q = P[g.p];
+        abs = spec != null ? spec : g.rest + (q.abs - q.rest);
+        var sc = q.len0 ? q.len / q.len0 : 1;
+        x = q.x + q.dx * g.at[0] * sc + q.px * g.at[1];
+        y = q.y + q.dy * g.at[0] * sc + q.py * g.at[1];
+      }
+      var dx = Math.sin(abs * D2R), dy = Math.cos(abs * D2R);
+      if (g.center) { x -= dx * len / 2; y -= dy * len / 2; }
+      P[g.id] = { x: x, y: y, dx: dx, dy: dy, px: -dy, py: dx, abs: abs, rest: g.rest, len: len, len0: g.len,
+        ex: x + dx * len, ey: y + dy * len };
+    });
+    return P;
+  }
+
+  function segPt(P, ref) {
+    if (typeof ref === 'string') return [P[ref].ex, P[ref].ey];
+    var q = P[ref[0]];
+    return [q.x + q.dx * ref[1] + q.px * ref[2], q.y + q.dy * ref[1] + q.py * ref[2]];
+  }
+
+  function shift(P, dx, dy) {
+    for (var k in P) { var q = P[k]; q.x += dx; q.y += dy; q.ex += dx; q.ey += dy; }
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Figure (SVG)
+   * ------------------------------------------------------------------ */
+  function sv(tag, attrs, parent) {
+    var e = document.createElementNS(NS, tag);
+    if (attrs) for (var k in attrs) e.setAttribute(k, attrs[k]);
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function f1(n) { return Math.round(n * 10) / 10; }
+
+  var COL = {
+    body: 'var(--rom-body,#D9C6AB)',
+    dark: 'var(--rom-body-2,#C9B392)',
+    ink: 'var(--muted,#7E6A5A)',
+    accent: 'var(--accent,#EE7A2F)',
+    prop: 'var(--line-strong,#E0D0B8)',
+    propFill: 'var(--surface-2,#F7EEDF)',
+    surface: 'var(--surface,#FFFDF8)',
+    faint: 'var(--faint,#B09C8A)'
+  };
+
+  function Figure(svg, anim) {
+    this.an = prep(anim);
+    this.sk = SK[anim.v];
+    this.svg = svg;
+    var an = this.an, sk = this.sk;
+    var drawIds = an.only ? sk.draw.filter(function (id) { return an.only.indexOf(id) >= 0; }) : sk.draw.slice();
+    if (an.over) drawIds = drawIds.filter(function (id) { return an.over.indexOf(id) < 0; }).concat(an.over);
+    this.drawIds = drawIds;
+
+    // anchor reference (start pose)
+    var P0 = solve(sk, lerpPose(an, 0), an.L);
+    this.anchor0 = an.anchor ? [P0[an.anchor].ex, P0[an.anchor].ey] : [0, 0];
+
+    // band rest lengths (mean of both ends) for thickness scaling
+    var PA = this.pose(0), PB = this.pose(1);
+    this.bandL0 = an.bands.map(function (b) {
+      return (dist(segPt(PA, b[0]), segPt(PA, b[1])) + dist(segPt(PB, b[0]), segPt(PB, b[1]))) / 2;
+    });
+
+    // tracks
+    var self = this;
+    this.paths = an.tr.map(function (ref) {
+      var pts = [];
+      for (var i = 0; i <= 48; i++) pts.push(segPt(self.pose(i / 48), ref));
+      return pts;
+    });
+
+    this.fit();
+    this.build();
+  }
+
+  function dist(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+
+  Figure.prototype.pose = function (s) {
+    var an = this.an;
+    var P = solve(this.sk, lerpPose(an, s), an.L);
+    if (an.anchor) {
+      var q = P[an.anchor];
+      shift(P, this.anchor0[0] - q.ex, this.anchor0[1] - q.ey);
+    }
+    return P;
+  };
+
+  Figure.prototype.fit = function () {
+    var an = this.an, sk = this.sk, self = this;
+    var ids = an.focus || this.drawIds;
+    var b = [Infinity, Infinity, -Infinity, -Infinity];
+    function add(x, y, r) {
+      r = r || 0;
+      if (x - r < b[0]) b[0] = x - r; if (y - r < b[1]) b[1] = y - r;
+      if (x + r > b[2]) b[2] = x + r; if (y + r > b[3]) b[3] = y + r;
+    }
+    for (var i = 0; i <= 12; i++) {
+      var P = this.pose(i / 12);
+      ids.forEach(function (id) {
+        var g = sk.by[id], q = P[id];
+        if (g.shape === 'head') {
+          var hc = g.hc != null ? g.hc : 1;
+          add(q.x + q.dx * g.r * hc, q.y + q.dy * g.r * hc, g.r + 2);
+        } else if (g.shape === 'ell') {
+          add(q.x + q.dx * q.len / 2, q.y + q.dy * q.len / 2, Math.max(g.rx, g.ry));
+        } else if (g.shape === 'circ') {
+          add(q.x, q.y, g.r);
+        } else if (g.shape === 'poly') {
+          g.pts.forEach(function (p) { add(q.x + q.dx * p[0] + q.px * p[1], q.y + q.dy * p[0] + q.py * p[1], 3); });
+        } else {
+          add(q.x, q.y, g.w / 2); add(q.ex, q.ey, g.w / 2);
+        }
+      });
+    }
+    this.paths.forEach(function (pts) { pts.forEach(function (p) { add(p[0], p[1], 4); }); });
+    var ox = this.anchor0[0], oy = this.anchor0[1];
+    an.props.forEach(function (p) {
+      if (p.r) { add(p.r[0] + ox, p.r[1] + oy); add(p.r[0] + p.r[2] + ox, p.r[1] + p.r[3] + oy); }
+      // lines are allowed to run off the frame (floor, backrest, step face)
+    });
+    var w = b[2] - b[0], h = b[3] - b[1];
+    var pad = 10 + 0.07 * Math.max(w, h);
+    var x = b[0] - pad, y = b[1] - pad; w += pad * 2; h += pad * 2;
+    var R = 1.4;
+    if (w / h < R) { var nw = h * R; x -= (nw - w) / 2; w = nw; }
+    else { var nh = w / R; y -= (nh - h) / 2; h = nh; }
+    this.vb = [x, y, w, h];
+    this.k = h / 230; // svg units per css px (approx.)
+    void self;
+  };
+
+  Figure.prototype.makeBody = function (parent) {
+    var sk = this.sk, items = [];
+    this.drawIds.forEach(function (id) {
+      var g = sk.by[id];
+      var fill = g.tone === 'dark' ? COL.dark : g.tone === 'ink' ? COL.ink : COL.body;
+      var it = { g: g };
+      if (g.shape === 'head') {
+        it.c = sv('circle', { r: g.r, fill: fill }, parent);
+        if (g.nose) it.n = sv('circle', { r: g.r * 0.3, fill: fill }, parent);
+      } else if (g.shape === 'ell') {
+        it.e = sv('ellipse', { rx: g.rx, ry: g.ry, fill: fill }, parent);
+      } else if (g.shape === 'circ') {
+        it.c = sv('circle', { r: g.r, fill: fill }, parent);
+      } else if (g.shape === 'poly') {
+        it.p = sv('path', { fill: fill, stroke: fill, 'stroke-width': 6, 'stroke-linejoin': 'round' }, parent);
+      } else {
+        it.l = sv('line', { stroke: fill, 'stroke-width': g.w, 'stroke-linecap': 'round' }, parent);
+      }
+      items.push(it);
+    });
+    return function (P) {
+      items.forEach(function (it) {
+        var g = it.g, q = P[g.id];
+        if (it.l) {
+          it.l.setAttribute('x1', f1(q.x)); it.l.setAttribute('y1', f1(q.y));
+          it.l.setAttribute('x2', f1(q.ex)); it.l.setAttribute('y2', f1(q.ey));
+        } else if (g.shape === 'head') {
+          var hc = g.hc != null ? g.hc : 1;
+          var cx = q.x + q.dx * g.r * hc, cy = q.y + q.dy * g.r * hc;
+          it.c.setAttribute('cx', f1(cx)); it.c.setAttribute('cy', f1(cy));
+          if (it.n) {
+            var nx, ny;
+            if (g.nose === 'along') { nx = cx + q.dx * g.r * 0.95; ny = cy + q.dy * g.r * 0.95; }
+            else { nx = cx + q.px * g.r * 0.92 - q.dx * g.r * 0.05; ny = cy + q.py * g.r * 0.92 - q.dy * g.r * 0.05; }
+            it.n.setAttribute('cx', f1(nx)); it.n.setAttribute('cy', f1(ny));
+          }
+        } else if (it.e) {
+          var mx = q.x + q.dx * q.len / 2, my = q.y + q.dy * q.len / 2;
+          var ang = Math.atan2(q.py, q.px) / D2R;
+          it.e.setAttribute('transform', 'translate(' + f1(mx) + ' ' + f1(my) + ') rotate(' + f1(ang) + ')');
+        } else if (it.c) {
+          it.c.setAttribute('cx', f1(q.x)); it.c.setAttribute('cy', f1(q.y));
+        } else if (it.p) {
+          var d = g.pts.map(function (p, i) {
+            return (i ? 'L' : 'M') + f1(q.x + q.dx * p[0] + q.px * p[1]) + ' ' + f1(q.y + q.dy * p[0] + q.py * p[1]);
+          }).join('') + 'Z';
+          it.p.setAttribute('d', d);
+        }
+      });
+    };
+  };
+
+  Figure.prototype.build = function () {
+    var svg = this.svg, an = this.an, k = this.k, self = this;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    var vb = this.vb;
+    svg.setAttribute('viewBox', vb.map(f1).join(' '));
+
+    // props
+    var gp = sv('g', null, svg);
+    var ox = this.anchor0[0], oy = this.anchor0[1];
+    an.props.forEach(function (p) {
+      if (p.r) {
+        sv('rect', { x: p.r[0] + ox, y: p.r[1] + oy, width: p.r[2], height: p.r[3], rx: 4,
+          fill: COL.propFill, stroke: COL.faint, 'stroke-opacity': 0.6, 'stroke-width': 1.5 }, gp);
+      } else if (p.l) {
+        sv('polyline', { points: p.l.map(function (q) { return (q[0] + ox) + ',' + (q[1] + oy); }).join(' '),
+          fill: 'none', stroke: COL.faint, 'stroke-opacity': 0.5, 'stroke-width': p.w || 6, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }, gp);
+      }
+    });
+
+    // motion arcs
+    var ga = sv('g', null, svg);
+    this.paths.forEach(function (pts) {
+      sv('path', {
+        d: pts.map(function (p, i) { return (i ? 'L' : 'M') + f1(p[0]) + ' ' + f1(p[1]); }).join(''),
+        fill: 'none', stroke: COL.accent, 'stroke-opacity': 0.45, 'stroke-width': f1(1.6 * k),
+        'stroke-dasharray': f1(4 * k) + ' ' + f1(4 * k), 'stroke-linecap': 'round'
+      }, ga);
+    });
+
+    // ghost (static end pose) + main body
+    this.ghostG = sv('g', { opacity: 0.38 }, svg);
+    this.ghost = this.makeBody(this.ghostG);
+    this.ghostBands = this.makeBands(this.ghostG);
+    this.mainG = sv('g', null, svg);
+    this.main = this.makeBody(this.mainG);
+    this.mainBands = this.makeBands(this.mainG);
+
+    // end dots + best-leverage zone (thick arc under the body, label on top)
+    var gm = sv('g', null, svg);
+    var lev = an.lev || [0, 1];
+    var i0 = Math.round(lev[0] * 48), i1 = Math.round(lev[1] * 48);
+    var cx = vb[0] + vb[2] / 2, cy = vb[1] + vb[3] / 2;
+    var zoneG = sv('g', null, ga);
+    this.paths.forEach(function (pts, i) {
+      [pts[0], pts[48]].forEach(function (o) {
+        sv('circle', { cx: f1(o[0]), cy: f1(o[1]), r: f1(2.6 * k), fill: COL.faint }, gm);
+      });
+      var seg = pts.slice(i0, i1 + 1);
+      sv('path', {
+        d: seg.map(function (p, j) { return (j ? 'L' : 'M') + f1(p[0]) + ' ' + f1(p[1]); }).join(''),
+        fill: 'none', stroke: COL.accent, 'stroke-width': f1(5 * k), 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: 0.85
+      }, zoneG);
+      if (i === 0 && an.levLab) {
+        // label at the zone's midpoint, pushed away from the frame centre and kept inside it
+        var s = seg[Math.floor(seg.length / 2)];
+        var vx = s[0] - cx, vy = s[1] - cy, m = Math.hypot(vx, vy) || 1;
+        var fs = 11 * k, lh = fs * 1.15;
+        var lx = s[0] + vx / m * 32 * k, ly = s[1] + vy / m * 32 * k - lh / 2 + fs * 0.35;
+        var halfW = Math.max(13, an.levLab.length) * fs * 0.29;
+        lx = Math.min(Math.max(lx, vb[0] + halfW + 3 * k), vb[0] + vb[2] - halfW - 3 * k);
+        ly = Math.min(Math.max(ly, vb[1] + fs + 3 * k), vb[1] + vb[3] - lh - 4 * k);
+        var t = sv('text', { x: f1(lx), y: f1(ly), 'text-anchor': 'middle', 'font-size': f1(fs), 'font-weight': 600,
+          fill: COL.accent, 'paint-order': 'stroke', stroke: COL.surface, 'stroke-width': f1(6 * k), 'stroke-linejoin': 'round' }, gm);
+        var t1 = sv('tspan', { x: f1(lx) }, t); t1.textContent = 'best leverage';
+        var t2 = sv('tspan', { x: f1(lx), dy: f1(lh), 'font-weight': 500 }, t); t2.textContent = an.levLab;
+      }
+    });
+    void self;
+  };
+
+  Figure.prototype.makeBands = function (parent) {
+    var an = this.an, L0 = this.bandL0, items = [];
+    an.hl.forEach(function (h) {
+      if (h.e) items.push({ h: h, el: sv('ellipse', { rx: h.e[3], ry: h.e[4], fill: COL.accent, opacity: 0.9 }, parent) });
+      else if (h.ring) items.push({ h: h, el: sv('circle', { r: h.ring[3], fill: 'none', stroke: COL.accent, 'stroke-width': 5 }, parent) });
+    });
+    an.bands.forEach(function (b, i) {
+      items.push({ b: b, i: i, el: sv('line', { stroke: COL.accent, 'stroke-linecap': 'round', opacity: 0.92 }, parent) });
+    });
+    return function (P) {
+      items.forEach(function (it) {
+        if (it.b) {
+          var p = segPt(P, it.b[0]), q = segPt(P, it.b[1]);
+          var len = dist(p, q) || 1;
+          var sc = Math.min(1.35, Math.max(0.72, Math.sqrt(L0[it.i] / len)));
+          it.el.setAttribute('x1', f1(p[0])); it.el.setAttribute('y1', f1(p[1]));
+          it.el.setAttribute('x2', f1(q[0])); it.el.setAttribute('y2', f1(q[1]));
+          it.el.setAttribute('stroke-width', f1(it.b[2] * sc));
+        } else if (it.h.e) {
+          var e = it.h.e, c = segPt(P, [e[0], e[1], e[2]]), qq = P[e[0]];
+          it.el.setAttribute('transform', 'translate(' + f1(c[0]) + ' ' + f1(c[1]) + ') rotate(' + f1(Math.atan2(qq.py, qq.px) / D2R) + ')');
+        } else {
+          var r = it.h.ring, rc = segPt(P, [r[0], r[1], r[2]]);
+          it.el.setAttribute('cx', f1(rc[0])); it.el.setAttribute('cy', f1(rc[1]));
+        }
+      });
+    };
+  };
+
+  Figure.prototype.frame = function (s) {
+    var P = this.pose(s);
+    this.main(P); this.mainBands(P);
+  };
+  Figure.prototype.setStatic = function (on) {
+    this.ghostG.style.display = on ? '' : 'none';
+    if (on) { var P = this.pose(1); this.ghost(P); this.ghostBands(P); this.frame(0); }
+  };
+
+  /* ------------------------------------------------------------------ *
+   * Styles
+   * ------------------------------------------------------------------ */
+  var CSS = [
+    '.rom{font-family:var(--font-body,"Inter"),system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink,#2E2219);display:flex;flex-direction:column;gap:12px;min-width:0;max-width:100%;-webkit-tap-highlight-color:transparent}',
+    '.rom *,.rom *::before,.rom *::after{box-sizing:border-box}',
+    '.rom button{font:inherit;color:inherit;margin:0}',
+    '.rom-chips{display:flex;gap:6px;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:1px;margin:0 -1px;scroll-padding:0 16px}',
+    '.rom-chips::-webkit-scrollbar{display:none}',
+    '.rom-chip{flex:none;height:36px;padding:0 14px;border-radius:99px;border:1px solid var(--line,#EFE4D2);background:var(--surface,#FFFDF8);color:var(--muted,#7E6A5A);font-weight:600;font-size:14px;cursor:pointer;white-space:nowrap}',
+    '.rom-chip[aria-pressed="true"]{background:var(--accent-soft,#FDE6D3);border-color:var(--accent-soft,#FDE6D3);color:var(--btn-ink,#7A4630)}',
+    '.rom-chip:focus-visible,.rom-play:focus-visible,.rom-card:focus-visible{outline:2px solid var(--accent,#EE7A2F);outline-offset:2px}',
+    '.rom-sum{margin:0;font-size:14px;line-height:1.45;color:var(--muted,#7E6A5A)}',
+    '.rom-stage{background:var(--surface,#FFFDF8);border:1px solid var(--line,#EFE4D2);border-radius:18px;padding:12px 12px 10px;display:flex;flex-direction:column;gap:6px;min-width:0}',
+    '.rom-head{display:flex;align-items:center;gap:10px;min-width:0}',
+    '.rom-ttl{flex:1;min-width:0}',
+    '.rom-kick{font-size:12px;font-weight:600;color:var(--muted,#7E6A5A);letter-spacing:.02em}',
+    '.rom-name{margin:0;font-family:var(--font-display,"Bricolage Grotesque"),var(--font-body,"Inter"),system-ui,sans-serif;font-weight:700;font-size:17px;line-height:1.2;color:var(--ink,#2E2219)}',
+    '.rom-play{flex:none;width:40px;height:40px;border-radius:12px;border:0;background:var(--btn,#F8DDCD);color:var(--btn-ink,#7A4630);display:grid;place-items:center;cursor:pointer;padding:0}',
+    '.rom-play svg{width:18px;height:18px;display:block}',
+    '.rom-fig{display:block;width:100%;height:auto;max-height:300px;margin:0 auto}',
+    '.rom-cap{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;line-height:1.35;color:var(--muted,#7E6A5A)}',
+    '.rom-note{flex-basis:100%;color:var(--ink,#2E2219)}',
+    '.rom-key{display:inline-flex;align-items:center;gap:6px}',
+    '.rom-sw{width:12px;height:8px;border-radius:4px;background:var(--accent,#EE7A2F);flex:none}',
+    '.rom-sw.rom-zone{width:18px;height:5px;border-radius:3px;opacity:.85}',
+    '.rom-sw.rom-ghost{width:11px;height:11px;border-radius:50%;background:var(--rom-body,#D9C6AB);opacity:.5}',
+    '.rom-fns{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(100%,270px),1fr))}',
+    '.rom-card{background:var(--surface,#FFFDF8);border:1px solid var(--line,#EFE4D2);border-radius:16px;padding:12px 14px 14px;display:flex;flex-direction:column;gap:8px;cursor:pointer;text-align:left;min-width:0;transition:border-color .15s,box-shadow .15s}',
+    '.rom-card[aria-pressed="true"]{border-color:var(--accent,#EE7A2F);box-shadow:inset 0 0 0 1px var(--accent,#EE7A2F)}',
+    '.rom-ct{display:flex;gap:10px;align-items:flex-start;min-height:24px}',
+    '.rom-n{flex:none;width:24px;height:24px;border-radius:8px;background:var(--surface-2,#F7EEDF);color:var(--muted,#7E6A5A);font-weight:700;font-size:12px;display:grid;place-items:center}',
+    '.rom-card[aria-pressed="true"] .rom-n{background:var(--accent,#EE7A2F);color:#fff}',
+    '.rom-cn{margin:2px 0 0;font-family:var(--font-display,"Bricolage Grotesque"),var(--font-body,"Inter"),system-ui,sans-serif;font-weight:700;font-size:15px;line-height:1.25;color:var(--ink,#2E2219)}',
+    '.rom-act{margin:0;font-size:13.5px;line-height:1.45}',
+    '.rom-dl{margin:0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 10px;font-size:13px;line-height:1.4}',
+    '.rom-dl dt{color:var(--muted,#7E6A5A);font-weight:600}',
+    '.rom-dl dd{margin:0;min-width:0}',
+    '.rom-dl .rom-st{color:var(--accent,#EE7A2F)}',
+    '.rom-ex{display:flex;flex-wrap:wrap;gap:6px}',
+    '.rom-exc{display:inline-flex;align-items:center;min-height:26px;padding:3px 10px;border-radius:99px;background:var(--surface-2,#F7EEDF);color:var(--ink,#2E2219);font-size:12.5px;line-height:1.3;max-width:100%}'
+  ].join('\n');
+
+  function injectCSS() {
+    if (document.getElementById('rom-style')) return;
+    var s = document.createElement('style');
+    s.id = 'rom-style';
+    s.textContent = CSS;
+    (document.head || document.documentElement).appendChild(s);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * UI
+   * ------------------------------------------------------------------ */
+  function h(tag, cls, text, parent) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+
+  var ICON_PAUSE = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="5" y="4" width="3.4" height="12" rx="1.2" fill="currentColor"/><rect x="11.6" y="4" width="3.4" height="12" rx="1.2" fill="currentColor"/></svg>';
+  var ICON_PLAY = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.5 4.2v11.6a.8.8 0 0 0 1.2.7l9-5.8a.8.8 0 0 0 0-1.4l-9-5.8a.8.8 0 0 0-1.2.7z" fill="currentColor"/></svg>';
+
+  function findMuscle(name) {
+    var n = String(name || '').trim().toLowerCase();
+    for (var i = 0; i < DATA.length; i++) if (DATA[i].name.toLowerCase() === n) return i;
+    return 0;
+  }
+
+  var mq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  function reduced() { return !!(mq && mq.matches); }
+
+  var DUR = 3400; // ms per out-and-back cycle
+
+  function Controller(container, name, opts) {
+    var self = this;
+    this.c = container;
+    this.mi = findMuscle(name);
+    this.fi = 0;
+    this.playing = !reduced();
+    this.raf = 0;
+    this.t0 = 0;
+    this.elapsed = 0;
+
+    container.innerHTML = '';
+    var root = this.root = h('div', 'rom');
+    container.appendChild(root);
+
+    // picker
+    var chips = this.chips = h('div', 'rom-chips', null, root);
+    chips.setAttribute('role', 'group');
+    chips.setAttribute('aria-label', 'Muscle group');
+    this.chipEls = DATA.map(function (m, i) {
+      var b = h('button', 'rom-chip', m.name, chips);
+      b.type = 'button';
+      b.addEventListener('click', function () { self.setMuscle(i); });
+      return b;
+    });
+
+    this.sum = h('p', 'rom-sum', null, root);
+
+    // stage
+    var stage = h('div', 'rom-stage', null, root);
+    var head = h('div', 'rom-head', null, stage);
+    var ttl = h('div', 'rom-ttl', null, head);
+    this.kick = h('div', 'rom-kick', null, ttl);
+    this.title = h('h3', 'rom-name', null, ttl);
+    this.play = h('button', 'rom-play', null, head);
+    this.play.type = 'button';
+    this.play.addEventListener('click', function () { self.togglePlay(); });
+    this.svg = sv('svg', { class: 'rom-fig', role: 'img', preserveAspectRatio: 'xMidYMid meet' }, stage);
+    this.cap = h('div', 'rom-cap', null, stage);
+
+    this.fns = h('div', 'rom-fns', null, root);
+
+    this._mq = function () { self.playing = !reduced(); self.restart(); };
+    if (mq) { if (mq.addEventListener) mq.addEventListener('change', this._mq); else if (mq.addListener) mq.addListener(this._mq); }
+
+    this.setMuscle(this.mi, opts && opts.fn);
+  }
+
+  Controller.prototype.setMuscle = function (i, fn) {
+    if (typeof i === 'string') i = findMuscle(i);
+    var self = this, m = DATA[i];
+    this.mi = i;
+    this.chipEls.forEach(function (b, j) { b.setAttribute('aria-pressed', j === i ? 'true' : 'false'); });
+    var chip = this.chipEls[i], row = this.chips;
+    if (chip.offsetLeft < row.scrollLeft || chip.offsetLeft + chip.offsetWidth > row.scrollLeft + row.clientWidth) {
+      row.scrollLeft = chip.offsetLeft - 16;
+    }
+    this.sum.textContent = m.sum;
+    this.fns.innerHTML = '';
+    this.cards = m.fns.map(function (f, j) {
+      var card = h('div', 'rom-card', null, self.fns);
+      card.setAttribute('role', 'button');
+      card.setAttribute('tabindex', '0');
+      var top = h('div', 'rom-ct', null, card);
+      h('span', 'rom-n', String(j + 1), top);
+      h('h4', 'rom-cn', f.n, top);
+      h('p', 'rom-act', f.act, card);
+      var dl = h('dl', 'rom-dl', null, card);
+      h('dt', null, 'Biases', dl); h('dd', null, f.bias, dl);
+      h('dt', 'rom-st', 'Best leverage', dl); h('dd', null, f.levTxt, dl);
+      h('dt', null, 'How to bias', dl); h('dd', null, f.how, dl);
+      if (f.lenNote) { h('dt', null, 'Lengthened bias', dl); h('dd', null, f.lenNote, dl); }
+      var ex = h('div', 'rom-ex', null, card);
+      ex.setAttribute('aria-label', 'Example exercises');
+      f.ex.forEach(function (x) { h('span', 'rom-exc', x, ex); });
+      card.addEventListener('click', function () { self.setFunction(j); });
+      card.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); self.setFunction(j); }
+      });
+      return card;
+    });
+    var start = (fn != null && fn >= 0 && fn < m.fns.length) ? fn : 0;
+    this.setFunction(start, true);
+  };
+
+  Controller.prototype.setFunction = function (j, noScroll) {
+    var m = DATA[this.mi], f = m.fns[j];
+    this.fi = j;
+    this.cards.forEach(function (c, k) { c.setAttribute('aria-pressed', k === j ? 'true' : 'false'); });
+    this.kick.textContent = m.name + ' · ' + (j + 1) + ' of ' + m.fns.length;
+    this.title.textContent = f.n;
+    this.svg.setAttribute('aria-label', 'Animation: ' + m.name + ', ' + f.n + '. Best leverage: ' + f.levTxt);
+    f.anim.lev = f.lev; f.anim.levLab = f.levLab;
+    this.fig = new Figure(this.svg, f.anim);
+
+    this.cap.innerHTML = '';
+    h('span', 'rom-note', VIEW_LABEL[f.anim.v] + '. ' + (f.anim.note || ''), this.cap);
+    var k1 = h('span', 'rom-key', null, this.cap); h('i', 'rom-sw', null, k1); h('span', null, 'working muscle', k1);
+    var k2 = h('span', 'rom-key', null, this.cap); h('i', 'rom-sw rom-zone', null, k2); h('span', null, 'best leverage', k2);
+    this.ghostKey = h('span', 'rom-key', null, this.cap); h('i', 'rom-sw rom-ghost', null, this.ghostKey); h('span', null, 'faint = other end', this.ghostKey);
+
+    if (!noScroll && this.root.getBoundingClientRect) {
+      var r = this.svg.getBoundingClientRect();
+      if (r.top < 0 && this.svg.scrollIntoView) this.svg.scrollIntoView({ block: 'nearest', behavior: reduced() ? 'auto' : 'smooth' });
+    }
+    this.elapsed = 0;
+    this.restart();
+  };
+
+  Controller.prototype.restart = function () {
+    var self = this;
+    cancelAnimationFrame(this.raf);
+    this.play.innerHTML = this.playing ? ICON_PAUSE : ICON_PLAY;
+    this.play.setAttribute('aria-label', this.playing ? 'Pause animation' : 'Play animation');
+    var stat = !this.playing && this.elapsed === 0;
+    this.fig.setStatic(stat);
+    this.ghostKey.style.display = stat ? '' : 'none';
+    if (!this.playing) { if (!stat) this.fig.frame(ease(this.elapsed)); return; }
+    this.t0 = performance.now() - this.elapsed;
+    var tick = function (now) {
+      if (!self.svg.isConnected) { self.raf = 0; return; }
+      self.elapsed = now - self.t0;
+      self.fig.frame(ease(self.elapsed));
+      self.raf = requestAnimationFrame(tick);
+    };
+    this.raf = requestAnimationFrame(tick);
+  };
+
+  Controller.prototype.togglePlay = function () {
+    this.playing = !this.playing;
+    this.restart();
+  };
+
+  Controller.prototype.destroy = function () {
+    cancelAnimationFrame(this.raf);
+    if (mq) { if (mq.removeEventListener) mq.removeEventListener('change', this._mq); else if (mq.removeListener) mq.removeListener(this._mq); }
+    if (this.root.parentNode) this.root.parentNode.removeChild(this.root);
+    if (this.c.__rom === this) this.c.__rom = null;
+  };
+
+  function ease(ms) {
+    var p = (ms % DUR) / DUR;
+    var tri = p < 0.5 ? p * 2 : 2 - p * 2;
+    var x = Math.min(1, Math.max(0, (tri - 0.1) / 0.8));
+    return x * x * (3 - 2 * x);
+  }
+
+  function render(container, muscleName, opts) {
+    if (!container) throw new Error('RomModel.render: container element required');
+    injectCSS();
+    var ctl = container.__rom;
+    if (ctl && ctl.root.parentNode === container) {
+      ctl.setMuscle(findMuscle(muscleName), opts && opts.fn);
+      if (!ctl.raf && ctl.playing) ctl.restart();
+      return ctl;
+    }
+    ctl = new Controller(container, muscleName, opts);
+    container.__rom = ctl;
+    return ctl;
+  }
+
+  window.RomModel = {
+    muscles: DATA.map(function (m) { return m.name; }),
+    data: DATA,
+    render: render
+  };
+})();
+
+</script>
 <script>
 (() => {
 "use strict";
@@ -670,7 +2026,7 @@ function histFor(ex) {
   W.forEach(w => (w.entries || []).forEach(en => {
     if (en.ex !== ex) return;
     const sets = (en.sets || []).filter(s => !s.warm && s.r > 0);
-    if (sets.length) out.push({t: w.startedAt, wid: w.id, sets});
+    if (sets.length) out.push({t: w.startedAt, wid: w.id, sets, pain: en.pain || 0, joint: en.joint || null, feel: en.feel || null});
   }));
   return histCache[ex] = out;
 }
@@ -844,7 +2200,7 @@ function viewTrain() {
     <div class="week">${names.map((n, i) => `<div class="wd ${trainedDays.has(i) ? "on" : ""} ${i === todayI ? "today" : ""}"><i>${trainedDays.has(i) ? ICON.check.replace('class="i"', 'class="i" style="width:16px;height:16px"') : ""}</i>${n}</div>`).join("")}</div></section>`;
 
   const days = `<section class="sec"><div class="sec-h"><h2>Pick a day</h2><button class="link" data-act="switch-program">Switch program</button></div>
-    <div class="days-grid">${p.days.map(d => `<button class="day-card ${!D && nd && d.id === nd.id ? "next" : ""}" data-act="start-day" data-id="${d.id}"><span class="eyebrow">${d.items.length} exercises · ${d.items.reduce((a, i) => a + i.sets, 0)} sets</span><h3>${esc(d.name)}</h3><small>${lastDone(d.id)}</small></button>`).join("")}
+    <div class="days-grid">${p.days.map(d => `<button class="day-card ${!D && nd && d.id === nd.id ? "next" : ""}" data-act="start-day" data-id="${d.id}"><span class="eyebrow">${d.items.length} exercises · ${d.items.reduce((a, i) => a + i.sets, 0)} sets</span><h3>${esc(d.name)}</h3><small>${lastDone(d.id)} · ~${estDayMin(d)} min</small></button>`).join("")}
     <button class="day-card empty" data-act="start-empty">${ICON.plus} Empty workout</button></div></section>`;
 
   const recent = W.slice(0, 6);
@@ -852,7 +2208,7 @@ function viewTrain() {
     ${recent.length ? `<div class="list">${recent.map(workoutRow).join("")}</div>` : `<div class="empty-state"><b>No workouts logged yet</b>Start ${esc(nd ? nd.name : "a day")} above. Each set you tick is saved as you go.</div>`}</section>`;
   const backupNag = STANDALONE && W.length && Date.now() - (S.lastBackup || W[W.length - 1].startedAt) > 30 * DAY
     ? `<section class="card" style="display:flex;gap:12px;align-items:center"><div class="row-main"><b>Back up your workouts</b><span>Everything is saved on this phone only. Save a backup file once a month.</span></div><button class="btn sm primary" data-act="backup-file">Save</button></section>` : "";
-  return hero + backupNag + week + days + rec;
+  return hero + readinessCard() + backupNag + week + days + rec;
 }
 function workoutRow(w) {
   const d = new Date(w.startedAt);
@@ -936,7 +2292,7 @@ function renderEntry(en) {
   const scheme = style === "percent" ? `${nW} sets · % wave` : style === "linear" ? `${nW} × ${en.repMin}` : en.repMin ? `${nW} × ${en.repMin}${en.repMax && en.repMax !== en.repMin ? "–" + en.repMax : ""}` : `${en.sets.length} sets`;
   let goalHtml;
   if (goal) {
-    const sub = [goal.sub, usual && style !== "percent" ? `You usually do ${usual} reps` : "", goal.last ? "last done " + relLower(goal.last.t) : ""].filter(Boolean).join(" · ");
+    const sub = [goal.sub, usual && style !== "percent" ? `You usually do ${usual} reps` : "", restAvg(en.ex) ? `usual rest ${fmtClock(restAvg(en.ex))}` : "", goal.last ? "last done " + relLower(goal.last.t) : ""].filter(Boolean).join(" · ");
     goalHtml = `<div class="goal ${goal.kind === "up" ? "up" : goal.kind === "down" ? "down" : ""}">${goal.kind === "up" ? ICON.up : ICON.target}<div class="goal-txt"><b class="num">${esc(goal.title)}</b><span class="goal-sub">${esc(sub)}</span></div></div>`;
   } else if (style === "percent") goalHtml = `<div class="goal first">${ICON.target}<div class="goal-txt"><b>Set a training max to start the wave.</b><span class="goal-sub">Add one in Program, or log this lift once and Liftbook uses 90% of your best set.</span></div></div>`;
   else goalHtml = `<div class="goal first">${ICON.target}<div class="goal-txt"><b>First time logging this.</b><span class="goal-sub">Pick a weight you can lift for ${en.repMin ? en.repMin + (en.repMax && en.repMax !== en.repMin ? "–" + en.repMax : "") : "your usual"} reps. Next time Liftbook sets the target.</span></div></div>`;
@@ -967,12 +2323,132 @@ function renderEntry(en) {
     <div class="ex-head"><button class="grip" aria-label="Drag to reorder">${ICON.grip}</button>
       <div class="ex-title"><h3>${esc(ex.name)}</h3><div class="ex-meta"><span class="chip">${esc(ex.muscle)}${ex.regions && ex.regions.length ? " · " + esc(ex.regions.join(", ")) : ""}</span>${ex.uni ? `<span class="chip">Unilateral</span>` : ""}${ex.bw ? `<span class="chip">Bodyweight</span>` : ""}<span class="num">${scheme}</span>${en.rirT != null ? `<span class="chip accent">RIR ${en.rirT}</span>` : ""}${ex.sec && ex.sec.length ? `<span>+ ${esc(ex.sec.join(", "))}</span>` : ""}</div></div>
       <button class="icon-btn" data-act="ex-more" data-eid="${en.id}" aria-label="Exercise options">${ICON.more}</button></div>
-    ${goalHtml}
+    ${painWarn(en)}${goalHtml}
     <div class="sets"><div class="set-h ${ex.uni ? "uni" : ""}"><span>Set</span><span>Last time</span><span>${ex.bw ? "+" + U() : U()}</span>${ex.uni ? "<span>Left</span><span>Right</span>" : "<span>Reps</span>"}<span></span></div>${rows}</div>
+    ${entryInsights(en)}${feedbackHtml(en)}
     ${en.noteOpen || en.note ? `<textarea class="note" id="note-${en.id}" data-note="${en.id}" placeholder="Note: seat height, grip, how it felt…" rows="1">${esc(en.note)}</textarea>` : ""}
     <div class="ex-foot"><button class="btn sm" data-act="add-set" data-eid="${en.id}">${ICON.plus} Add set</button><button class="btn sm" data-act="rm-set" data-eid="${en.id}">Remove set</button></div>
   </article>`;
 }
+// ---------- science helpers: rest, rep drop-off, joint pain, muscle feel ----------
+const pct = x => Math.round(x * 100) + "%";
+const avgOf = a => a.reduce((x, y) => x + y, 0) / a.length;
+function dropOf(sets) {
+  const ws = sets.filter(s => !s.warm && s.r > 0); if (ws.length < 2) return null;
+  const same = ws.filter(s => Math.abs(s.w - ws[0].w) < 1e-6); if (same.length < 2) return null;
+  return Math.max(0, (same[0].r - same[same.length - 1].r) / same[0].r);
+}
+function dropAvg(ex, n = 5) { const v = histFor(ex).slice(0, n).map(h => dropOf(h.sets)).filter(x => x != null); return v.length ? avgOf(v) : null; }
+function restAvg(ex) {
+  const v = []; histFor(ex).slice(0, 8).forEach(h => h.sets.forEach(s => { if (s.rest >= 10 && s.rest <= 900) v.push(s.rest); }));
+  if (v.length < 2) return null; v.sort((a, b) => a - b); return v[Math.floor(v.length / 2)];
+}
+function estDayMin(d) { let sec = 0; d.items.forEach(it => { sec += it.sets * ((restAvg(it.ex) || 120) + 40); }); return Math.max(5, Math.round(sec / 300) * 5); }
+function entryInsights(en) {
+  const d = dropOf(en.sets.filter(s => s.done)); if (d == null) return "";
+  const usual = dropAvg(en.ex), r = restAvg(en.ex), big = d >= 0.3;
+  return `<div class="hint ${big ? "warn-txt" : ""}">Rep drop-off ${pct(d)}${usual != null ? ` · usually ${pct(usual)}` : ""}${big ? `. That's a big drop, so try resting longer${r ? ` than your usual ${fmtClock(r)}` : ""}.` : ""}</div>`;
+}
+const JOINTS = ["Shoulder", "Elbow", "Wrist", "Lower back", "Hip", "Knee", "Ankle"];
+const PAIN = ["None", "Mild", "Moderate", "Sharp"];
+const FEEL = ["Barely", "Some", "Strong"];
+function feedbackHtml(en) {
+  if (!en.sets.length || !en.sets.every(s => s.done)) return "";
+  const b = (act, v, on, label) => `<button class="pill sm" data-act="${act}" data-eid="${en.id}" data-v="${esc(v)}" aria-pressed="${on}">${esc(label)}</button>`;
+  return `<div class="fb">
+    <div class="fb-row"><span>Joint pain</span><div class="chips">${PAIN.map((l, i) => b("fb-pain", i, en.pain === i, l)).join("")}</div></div>
+    ${en.pain > 0 ? `<div class="fb-row"><span>Where</span><div class="chips">${JOINTS.map(j => b("fb-joint", j, en.joint === j, j)).join("")}</div></div>` : ""}
+    <div class="fb-row"><span>Did you feel it in the ${esc(exInfo(en.ex).muscle.toLowerCase())}?</span><div class="chips">${FEEL.map((l, i) => b("fb-feel", i + 1, en.feel === i + 1, l)).join("")}</div></div>
+  </div>`;
+}
+function swapIdeas(ex) {
+  const e = exInfo(ex);
+  return Object.keys(S.exercises).filter(id => id !== ex && S.exercises[id].muscle === e.muscle).map(id => {
+    const o = S.exercises[id], overlap = (o.regions || []).filter(r => (e.regions || []).includes(r)).length, h = histFor(id).slice(0, 5);
+    const pain = h.filter(x => x.pain > 0).length, fl = h.filter(x => x.feel);
+    return {id, score: overlap * 2 - pain * 3 + (fl.length ? avgOf(fl.map(x => x.feel)) : 1.5)};
+  }).sort((a, b) => b.score - a.score).slice(0, 3).map(x => x.id);
+}
+function painWarn(en) {
+  const ph = histFor(en.ex).slice(0, 3).filter(h => h.pain > 0); if (ph.length < 2) return "";
+  const joint = ph.map(h => h.joint).filter(Boolean)[0];
+  return `<div class="goal down">${ICON.x}<div class="goal-txt"><b>This bothered your ${esc((joint || "joints").toLowerCase())} ${ph.length} of the last 3 times</b><span class="goal-sub">Swaps that hit the same area:</span><div class="chips" style="margin-top:6px">${swapIdeas(en.ex).map(id => `<button class="pill sm" data-act="en-swap-to" data-eid="${en.id}" data-id="${esc(id)}">${esc(exInfo(id).name)}</button>`).join("")}</div></div></div>`;
+}
+function exInsightsHtml(id) {
+  const r = restAvg(id), d = dropAvg(id), h = histFor(id).slice(0, 8), pn = h.filter(x => x.pain > 0).length, fl = h.filter(x => x.feel);
+  const feel = fl.length ? avgOf(fl.map(x => x.feel)) : null;
+  const cells = [[r ? fmtClock(r) : "—", "Usual rest"], [d != null ? pct(d) : "—", "Rep drop-off"], [feel ? FEEL[Math.round(feel) - 1] : "—", "Muscle feel"], [h.length ? `${pn}/${h.length}` : "—", "Sessions with pain"]];
+  const pairs = histFor(id).map(x => { const rs = x.sets.map(s => s.rest).filter(v => v >= 10 && v <= 900), dr = dropOf(x.sets); return rs.length && dr != null ? {rest: avgOf(rs), drop: dr} : null; }).filter(Boolean);
+  let note = "";
+  if (pairs.length >= 4) {
+    const sorted = pairs.slice().sort((a, b) => a.rest - b.rest), half = Math.floor(sorted.length / 2), lo = sorted.slice(0, half), hi = sorted.slice(half);
+    const dl = avgOf(lo.map(x => x.drop)), dh = avgOf(hi.map(x => x.drop));
+    if (dl - dh > 0.05) note = `When you rest ${fmtClock(Math.round(hi[0].rest))} or more, you lose ${pct(dh)} of your reps across sets instead of ${pct(dl)}.`;
+  }
+  return `<div class="sum4">${cells.map(([v, l]) => `<div><small>${l}</small><b class="num">${v}</b></div>`).join("")}</div>${note ? `<div class="hint">${note}</div>` : ""}`;
+}
+
+// ---------- frequency per muscle ----------
+function freqDays(a, b) {
+  const per = {};
+  W.filter(w => w.startedAt >= a && w.startedAt < b).forEach(w => {
+    const day = startOfDay(w.startedAt), m = {};
+    w.entries.forEach(e => { const n = e.sets.filter(s => !s.warm).length; muscleShares(e.ex).forEach(([mm, k]) => { m[mm] = (m[mm] || 0) + n * k; }); });
+    Object.keys(m).forEach(mm => { if (m[mm] >= 2) (per[mm] = per[mm] || new Set()).add(day); });
+  });
+  const out = {}; Object.keys(per).forEach(k => out[k] = per[k].size); return out;
+}
+function plannedFreq(p) {
+  const f = (p.perWeek || p.days.length) / Math.max(1, p.days.length), out = {};
+  p.days.forEach(d => { const m = {}; d.items.forEach(it => muscleShares(it.ex).forEach(([mm, k]) => { m[mm] = (m[mm] || 0) + it.sets * k; })); Object.keys(m).forEach(mm => { if (m[mm] >= 2) out[mm] = (out[mm] || 0) + f; }); });
+  return out;
+}
+function freqCard() {
+  const ws = startOfWeek(Date.now()), cur = freqDays(ws, ws + 7 * DAY), last4 = freqDays(ws - 28 * DAY, ws), plan = plannedFreq(activeProgram());
+  const ms = MUSCLES.filter(m => m !== "Other" && (cur[m] || last4[m] || plan[m]));
+  const cls = v => v >= 2.75 ? "best" : v >= 1.75 ? "good" : v > 0 ? "low" : "";
+  const f1 = v => nfmt(Math.round(v * 10) / 10) + "×";
+  return `<section class="card sec"><div class="sec-h"><h2>Frequency per muscle</h2></div>
+    <div class="hint">Days a muscle got at least 2 sets (secondary sets count half). Twice a week is good, three times is a bit better.</div>
+    <div style="overflow-x:auto"><table class="tbl"><thead><tr><th>Muscle</th><th>This week</th><th>4-week avg</th><th>Planned</th></tr></thead><tbody>${ms.map(m => { const a = (last4[m] || 0) / 4;
+      return `<tr><td>${m}</td><td><span class="fq ${cls(cur[m] || 0)}">${cur[m] || 0}×</span></td><td><span class="fq ${cls(a)}">${f1(a)}</span></td><td class="muted">${plan[m] ? f1(plan[m]) : "—"}</td></tr>`; }).join("")}</tbody></table></div>
+    <div class="legend"><span><i style="background:var(--warn)"></i>Under 2×</span><span><i style="background:var(--good)"></i>2×</span><span><i style="background:var(--accent)"></i>3× or more</span></div></section>`;
+}
+
+// ---------- rest-day check (accumulated fatigue) ----------
+function readiness() {
+  if (W.length < 4) return null;
+  const now = Date.now(), reasons = []; let score = 0;
+  let down = 0, up = 0;
+  Object.keys(S.exercises).forEach(ex => { const h = histFor(ex);
+    for (let i = 0; i < h.length - 1 && h[i].t > now - 10 * DAY; i++) {
+      const a = Math.max(...h[i].sets.map(x => e1rm(x.w, x.r))), b = Math.max(...h[i + 1].sets.map(x => e1rm(x.w, x.r)));
+      if (!a || !b) continue; if (a < b * 0.97) down++; else if (a > b * 1.01) up++;
+    } });
+  if (down >= 2 && down > up) { score += 2; reasons.push(`${down} lifts went backwards in the last 10 days, ${up} improved`); }
+  const recent = W.slice(0, 3).map(w => w.energy).filter(Boolean), older = W.slice(3, 10).map(w => w.energy).filter(Boolean);
+  if (recent.length >= 2) { const r = avgOf(recent); if (r <= 2.5 || (older.length >= 2 && avgOf(older) - r >= 1)) { score += 1; reasons.push(`Energy has been low: ${nfmt(Math.round(r * 10) / 10)}/5 over your last ${recent.length} workouts`); } }
+  const drops = (a, b) => { const v = []; W.filter(w => w.startedAt >= a && w.startedAt < b).forEach(w => w.entries.forEach(e => { const d = dropOf(e.sets); if (d != null) v.push(d); })); return v; };
+  const d1 = drops(now - 7 * DAY, now + DAY), d0 = drops(now - 35 * DAY, now - 7 * DAY);
+  if (d1.length >= 3 && d0.length >= 3 && avgOf(d1) - avgOf(d0) >= 0.08) { score += 1; reasons.push(`Rep drop-off is up to ${pct(avgOf(d1))} from your usual ${pct(avgOf(d0))}`); }
+  const pains = W.filter(w => w.startedAt > now - 7 * DAY).reduce((a, w) => a + w.entries.filter(e => e.pain >= 2).length, 0);
+  if (pains >= 2) { score += 1; reasons.push(`${pains} exercises caused moderate or sharp joint pain this week`); }
+  const trainedOn = d => W.some(w => startOfDay(w.startedAt) === d);
+  let streak = 0, d = startOfDay(now); if (!trainedOn(d)) d -= DAY; while (trainedOn(d)) { streak++; d -= DAY; }
+  if (streak >= 4) { score += 1; reasons.push(`${streak} training days in a row`); }
+  const sets = (a, b) => W.filter(w => w.startedAt >= a && w.startedAt < b).reduce((x, w) => x + w.entries.reduce((y, e) => y + e.sets.filter(s => !s.warm).length, 0), 0);
+  const last7 = sets(now - 7 * DAY, now + DAY), prev = sets(now - 28 * DAY, now - 7 * DAY) / 3;
+  if (prev > 0 && last7 > prev * 1.25 && last7 - prev >= 8) { score += 1; reasons.push(`${last7} sets in the past 7 days, up from about ${Math.round(prev)}`); }
+  const when = trainedOn(startOfDay(now)) ? "tomorrow" : "today";
+  if (score >= 4) return {lvl: "rest2", title: `Take 2 rest days in a row, starting ${when}`, reasons};
+  if (score >= 2) return {lvl: "rest1", title: `Take a rest day ${when}`, reasons};
+  return {lvl: "ok", title: "Recovered and good to train", reasons: reasons.length ? reasons : ["No signs of built-up fatigue in your recent workouts"]};
+}
+function readinessCard() {
+  const r = readiness(); if (!r) return "";
+  return `<section class="card ready ${r.lvl}"><div class="eyebrow">Recovery check</div><h3>${esc(r.title)}</h3><ul>${r.reasons.map(x => `<li>${esc(x)}</li>`).join("")}</ul>${r.lvl !== "ok" ? `<div class="hint">Looks at your recent lift performance, energy ratings, rep drop-off, joint pain, workload and days trained in a row.</div>` : ""}</section>`;
+}
+
 function refreshEntry(eid) {
   const en = D.entries.find(e => e.id === eid); const node = $(`.ex[data-eid="${eid}"]`);
   if (!en || !node) return renderSession();
@@ -982,7 +2458,7 @@ function entryOf(el) { const r = el.closest("[data-eid]"); return r ? D.entries.
 function readNum(v) { if (v == null || v === "") return null; const n = parseFloat(String(v).replace(",", ".")); return isNaN(n) ? null : n; }
 function tickSet(row) {
   const en = entryOf(row), i = +row.dataset.i, s = en.sets[i];
-  if (s.done) { s.done = false; s.pr = null; s.rir = null; en.rirFor = null; saveDraft(); refreshEntry(en.id); return; }
+  if (s.done) { s.done = false; s.pr = null; s.rir = null; s.rest = null; en.rirFor = null; saveDraft(); refreshEntry(en.id); return; }
   const wIn = row.querySelector('[data-f="w"]');
   let w = readNum(wIn.value);
   if (w == null) { const p = readNum(wIn.placeholder); w = p == null ? 0 : fromDisp(p); } else w = fromDisp(w);
@@ -999,7 +2475,7 @@ function tickSet(row) {
   en.rirFor = !s.warm && S.askRir ? i : null;
   if (s.pr && s.pr.length) { toast(`New PR · ${exInfo(en.ex).name} ${wShort(en.ex, s.w)} × ${repStr(s)}`, true); }
   saveDraft(); refreshEntry(en.id);
-  if (!s.warm) swRestart();
+  if (!s.warm) { if (sw.start) { const sec = Math.round(swMs() / 1000); if (sec >= 10 && sec <= 1200) s.rest = sec; } swRestart(); }
 }
 
 // ---------- stopwatch ----------
@@ -1051,7 +2527,7 @@ function collectPRs(entries) {
 function findDay(dayId) { for (const p of S.programs) { const d = p.days.find(x => x.id === dayId); if (d) return d; } return null; }
 function saveWorkout() {
   if (!D) { closeSheet(true); return; }
-  const entries = D.entries.map(e => ({ex: e.ex, note: e.note || "", sets: e.sets.filter(s => s.done).map(s => ({w: s.w || 0, r: s.r, ...(s.warm ? {warm: true} : {}), ...(s.rL != null && s.rR != null && exInfo(e.ex).uni ? {rL: s.rL, rR: s.rR} : {}), ...(s.rir != null ? {rir: s.rir} : {}), ...(s.pr && s.pr.length ? {pr: s.pr} : {})}))})).filter(e => e.sets.length);
+  const entries = D.entries.map(e => ({ex: e.ex, note: e.note || "", ...(e.pain != null ? {pain: e.pain, joint: e.pain > 0 ? e.joint || null : null} : {}), ...(e.feel ? {feel: e.feel} : {}), sets: e.sets.filter(s => s.done).map(s => ({w: s.w || 0, r: s.r, ...(s.warm ? {warm: true} : {}), ...(s.rL != null && s.rR != null && exInfo(e.ex).uni ? {rL: s.rL, rR: s.rR} : {}), ...(s.rir != null ? {rir: s.rir} : {}), ...(s.rest ? {rest: s.rest} : {}), ...(s.pr && s.pr.length ? {pr: s.pr} : {})}))})).filter(e => e.sets.length);
   if (!entries.length) return;
   const upd = $("#updTpl");
   if (upd && upd.checked) {
@@ -1113,7 +2589,7 @@ function viewProgram() {
   <div class="prog-head"><h2>${esc(p.name)}</h2>${isActive ? `<span class="chip accent">${ICON.star} Active</span>` : `<button class="btn sm primary" data-act="prog-activate" data-id="${p.id}">Use this program</button>`}<button class="icon-btn" data-act="prog-more" data-id="${p.id}" aria-label="Program options">${ICON.more}</button></div>
   <div class="hint">${ICON.grip.replace('class="i"', 'class="i" style="width:16px;height:16px"')} Drag by the handle to reorder exercises or move them between days. Tap an exercise to change sets, reps, RIR, progression, sides and muscles.</div>
   <div class="days" id="days">${p.days.map(d => `<section class="day" data-did="${d.id}">
-      <div class="day-h"><button class="grip-day" aria-label="Drag day to reorder">${ICON.grip}</button><h3>${esc(d.name)}<small>${d.items.length} exercises · ${d.items.reduce((a, i) => a + i.sets, 0)} sets</small></h3><button class="icon-btn" data-act="day-more" data-id="${d.id}" aria-label="Day options">${ICON.more}</button></div>
+      <div class="day-h"><button class="grip-day" aria-label="Drag day to reorder">${ICON.grip}</button><h3>${esc(d.name)}<small>${d.items.length} exercises · ${d.items.reduce((a, i) => a + i.sets, 0)} sets · ~${estDayMin(d)} min</small></h3><button class="icon-btn" data-act="day-more" data-id="${d.id}" aria-label="Day options">${ICON.more}</button></div>
       <ul class="items" data-did="${d.id}">${d.items.map(it => { const e = exInfo(it.ex); return `<li class="item" data-iid="${it.id}"><button class="grip" aria-label="Drag to reorder">${ICON.grip}</button><button class="item-main" data-act="item-edit" data-did="${d.id}" data-id="${it.id}"><div class="item-name"><b>${esc(e.name)}</b><span>${esc(e.muscle)}${e.uni ? " · Unilateral" : ""}${e.bw ? " · Bodyweight" : ""} · ${PROG[it.prog || "range"].name}${it.rir != null ? " · RIR " + it.rir : ""}</span></div><span class="item-scheme num">${schemeOf(it)}</span></button></li>`; }).join("")}</ul>
       <button class="day-add" data-act="item-add" data-did="${d.id}">${ICON.plus} Add exercise</button></section>`).join("")}</div>
   <button class="btn ghost block" data-act="day-add">${ICON.plus} Add a day</button>
@@ -1166,6 +2642,14 @@ function exPropsHtml(id) {
     <div class="field"><label>Primary muscle</label><div class="chips">${MUSCLES.map(m => pill("xp-muscle", m, e.muscle === m)).join("")}</div></div>
     ${regs.length ? `<div class="field"><label>Target regions of the ${esc(e.muscle.toLowerCase())}</label><div class="chips">${regs.map(r => pill("xp-region", r, (e.regions || []).includes(r))).join("")}</div><div class="hint">The parts this exercise hits most. Pick as many as fit.</div></div>` : ""}
     <div class="field"><label>Secondary muscles</label><div class="chips">${MUSCLES.filter(m => m !== e.muscle && m !== "Other").map(m => pill("xp-sec", m, (e.sec || []).includes(m))).join("")}</div><div class="hint">Muscles that help out. Each set counts as half a set for them in weekly volume.</div></div>`;
+}
+let romCtl = null;
+function openGuide(m) {
+  try { romCtl && romCtl.destroy(); } catch (e) {} romCtl = null;
+  const start = MUSCLES.includes(m) && m !== "Other" ? m : "Chest";
+  openSheet(sheetHead("Muscle guide", "How each muscle works") + `<div class="sheet-b"><div id="romBox"></div></div>`, {full: true,
+    mount: el => { try { if (window.RomModel) romCtl = RomModel.render(el.querySelector("#romBox"), start); } catch (e) { console.warn(e); } },
+    onClose: () => { try { romCtl && romCtl.destroy(); } catch (e) {} romCtl = null; }});
 }
 const exPropsBox = id => `<div data-xp="${esc(id)}" style="display:flex;flex-direction:column;gap:14px">${exPropsHtml(id)}</div>`;
 function exTags(id) {
@@ -1221,7 +2705,7 @@ function viewProgress() {
   const prSec = `<section class="sec"><div class="sec-h"><h2>Recent PRs</h2></div>${prs.length ? `<div class="list">${prs.map(p => `<button class="row" data-act="ex-detail" data-id="${esc(p.ex)}"><span class="chip gold">${ICON.trophy.replace('class="i"', 'class="i" style="width:14px;height:14px"')}</span><div class="row-main"><b>${esc(exInfo(p.ex).name)}</b><span class="num">${fw(p.w)} ${U()} × ${p.r} · ${esc(p.kind)}</span></div><span class="row-side">${relDay(p.t)}</span></button>`).join("")}</div>` : `<div class="empty-state">No PRs yet. They are flagged the moment you tick a set that beats your history.</div>`}</section>`;
 
   const exSec = `<section class="sec"><div class="sec-h"><h2>Lifts</h2></div><div class="search">${ICON.search}<input id="exQ" placeholder="Search your lifts" value="${esc(progressQ)}" autocomplete="off"></div><div class="list" id="exRows">${exRows()}</div></section>`;
-  return tiles + summaryCard() + prSec + stdCard() + vol + heat + exSec;
+  return tiles + summaryCard() + prSec + freqCard() + stdCard() + vol + heat + exSec;
 }
 // ---------- summaries ----------
 let sumMode = "week", sumOff = 0, mapData = null;
@@ -1429,8 +2913,9 @@ function exDetail(id) {
   const repRec = {}; h.forEach(s => s.sets.forEach(x => { const k = Math.round(toDisp(x.w) * 10) / 10; if (!repRec[k] || x.r > repRec[k].r) repRec[k] = {r: x.r, t: s.t}; }));
   const recRows = Object.keys(repRec).map(Number).sort((a, b) => b - a).slice(0, 8);
   const usual = usualReps(id);
-  const html = sheetHead(e.name, e.muscle) + `<div class="sheet-b">${exTags(id)}
+  const html = sheetHead(e.name, e.muscle) + `<div class="sheet-b">${exTags(id)}<button class="btn ghost sm" data-act="guide" data-m="${esc(e.muscle)}">How the ${esc(e.muscle.toLowerCase())} works: functions and ranges of motion</button>
     ${h.length ? `<div class="sum"><div><b class="num">${fe(b.maxE)}</b><small>Est. 1RM (${U()})</small></div><div><b class="num">${fw(b.maxW)}</b><small>Heaviest (${U()})</small></div><div><b class="num">${usual || "—"}</b><small>Usual reps</small></div></div>
+    ${exInsightsHtml(id)}
     <div class="seg" id="chartSeg"><button data-act="chart-mode" data-m="e1rm" aria-pressed="${chartMode === "e1rm"}">Est. 1RM</button><button data-act="chart-mode" data-m="top" aria-pressed="${chartMode === "top"}">Top weight</button><button data-act="chart-mode" data-m="vol" aria-pressed="${chartMode === "vol"}">Volume</button></div>
     <div id="chartBox"></div>
     <div><div class="eyebrow" style="margin-bottom:4px">Rep records</div><table class="tbl"><thead><tr><th>Weight (${U()})</th><th>Best reps</th><th>When</th></tr></thead><tbody>${recRows.map(k => `<tr><td>${nfmt(k)}</td><td>${repRec[k].r}</td><td class="muted">${relDay(repRec[k].t)}</td></tr>`).join("")}</tbody></table></div>
@@ -1447,6 +2932,7 @@ function toolsLinkCard() { return `<button class="card row" style="border:0" dat
 function viewTools() {
   const bwPts = S.bodyweight.slice().sort((a, b) => a.t - b.t);
   return `<h2 style="font-size:30px">Tools</h2>
+  <button class="card row" style="border:0" data-act="guide" data-m="Chest"><div class="row-main"><b>Muscle guide</b><span>Each muscle's functions, the region every movement biases, and where it's stretched</span></div>${ICON.right}</button>
   <section class="card sec"><div class="sec-h"><h2>Plate calculator</h2><span class="muted num" style="font-size:12px">Bar ${fw(barKg())} ${U()}</span></div>
     <div class="field"><label for="plateT">Total weight (${U()})</label><input class="tin" id="plateT" inputmode="decimal" placeholder="${S.units === "kg" ? 100 : 225}" value="${esc(toolsState.plateTarget)}"></div>
     <div id="plateOut"></div></section>
@@ -1572,6 +3058,11 @@ document.addEventListener("click", e => {
     case "en-swap": { const en = D.entries.find(x => x.id === b.dataset.eid); openPicker("Swap " + exInfo(en.ex).name, ex => { en.ex = ex; en.sets.forEach(s => { s.pr = null; }); saveDraft(); renderSession(); }); break; }
     case "en-remove": D.entries = D.entries.filter(x => x.id !== b.dataset.eid); saveDraft(); closeSheet(true); renderSession(); break;
     case "sw-toggle": if (sw.start) { sw.acc += Date.now() - sw.start; sw.start = 0; } else sw.start = Date.now(); swSave(); drawSw(); break;
+    case "fb-pain": case "fb-joint": case "fb-feel": { const en = D.entries.find(x => x.id === b.dataset.eid); if (!en) break; const v = b.dataset.v;
+      if (act === "fb-pain") { en.pain = +v; if (!en.pain) en.joint = null; } if (act === "fb-joint") en.joint = v; if (act === "fb-feel") en.feel = +v;
+      saveDraft(); refreshEntry(en.id); break; }
+    case "en-swap-to": { const en = D.entries.find(x => x.id === b.dataset.eid); if (!en) break; en.ex = id; en.sets.forEach(x => { x.pr = null; }); en.pain = null; en.joint = null; en.feel = null; saveDraft(); renderSession(); toast("Swapped to " + exInfo(id).name); break; }
+    case "guide": openGuide(b.dataset.m); break;
     case "sw-reset": sw.acc = 0; sw.start = 0; swSave(); drawSw(); break;
     case "energy": if (D) { D.energy = +b.dataset.v; saveDraft(); } $$('[data-act="energy"]').forEach(x => x.setAttribute("aria-pressed", x === b)); break;
     case "en-props": { const en = D.entries.find(x => x.id === b.dataset.eid); openSheet(sheetHead(exInfo(en.ex).name, "Exercise settings") + `<div class="sheet-b">${exPropsBox(en.ex)}</div>`); break; }
