@@ -140,6 +140,19 @@ main{display:flex;flex-direction:column;gap:22px;padding-top:6px}
 .s-title h2{font-size:23px;line-height:1.05;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .s-title .num{font-size:13px;color:var(--muted)}
 .s-progress{height:3px;background:var(--line)}
+/* workout switcher: tap the session title to pick another workout */
+.s-head{position:relative}
+.s-name{display:flex;align-items:center;gap:4px;max-width:100%;min-height:36px;padding:0;color:var(--ink);text-align:left}
+.s-name h2{min-width:0}
+.s-name .i{flex:none;width:18px;height:18px;color:var(--muted);transition:transform .15s}
+.s-name[aria-expanded="true"] .i{transform:rotate(180deg)}
+.wk-menu{position:absolute;z-index:5;top:100%;left:0;right:0;margin:6px auto 0;width:calc(100% - 24px);max-width:576px;max-height:min(68vh,520px);overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;background:var(--surface);border:1px solid var(--line-strong);border-radius:var(--r-sm);box-shadow:0 12px 32px rgba(0,0,0,.16);padding:4px 0}
+.wk-menu .eyebrow{padding:10px 14px 4px}
+.wk-opt{display:flex;align-items:center;gap:10px;width:100%;min-height:48px;padding:8px 14px;text-align:left;border-top:1px solid var(--line)}
+.wk-menu .eyebrow + .wk-opt{border-top:0}
+.wk-opt[aria-current="true"]{background:var(--surface-2)}
+.wk-opt[aria-current="true"] .row-main b{color:var(--accent)}
+.wk-menu .confirm{margin:8px 10px}
 .s-progress i{display:block;height:100%;background:var(--accent);transition:width .3s}
 .s-body{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 .s-body-in{max-width:600px;margin:0 auto;padding-block:14px 150px;padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px));display:flex;flex-direction:column;gap:12px}
@@ -2304,6 +2317,54 @@ function startEmpty(logDate) {
   D = {id: uid("w_"), programId: null, dayId: null, dayName: "Workout", startedAt: Date.now(), updatedAt: Date.now(), logDate: logDate || null, entries: []};
   saveDraft(); openSession();
 }
+// ---------- workout switcher (tap the title in the session) ----------
+// Lists program days (active program first), past workouts that aren't a current program day, and an empty workout.
+// Picking one swaps the draft's exercise list but keeps its id, start time and log date.
+function wkPast() {
+  const seen = new Set(), out = [];
+  W.forEach(w => { const k = (w.dayName || "").trim().toLowerCase(); if (!k || seen.has(k) || findDay(w.dayId)) return; seen.add(k); out.push(w); });
+  return out.slice(0, 12);
+}
+function wkEntered() { return D ? D.entries.reduce((a, e) => a + e.sets.filter(s => s.done || s.w != null || s.r != null).length, 0) : 0; }
+function wkMenuHtml(confirm) {
+  const ap = activeProgram(), progs = [ap, ...S.programs.filter(p => p !== ap)], past = wkPast();
+  const opt = (k, id, name, sub, cur) => `<button class="wk-opt" role="option" data-act="wk-pick" data-k="${k}" data-id="${esc(id)}" aria-current="${!!cur}"><div class="row-main"><b>${esc(name)}</b><span>${sub}</span></div>${cur ? ICON.check : ""}</button>`;
+  const dayRows = p => p.days.map(d => opt("day", d.id, d.name, `${d.items.length} exercises · ${esc(lastDone(d.id))}`, D.dayId === d.id)).join("");
+  let h = confirm ? `<div class="confirm"><span>Switch to <b>${esc(confirm.name)}</b>? The ${confirm.n} set${confirm.n > 1 ? "s" : ""} you've entered in ${esc(D.dayName)} will be cleared.</span><div class="acts"><button class="btn" data-act="wk-menu-close">Keep</button><button class="btn danger" data-act="wk-pick" data-k="${confirm.k}" data-id="${esc(confirm.id)}" data-ok="1">Switch</button></div></div>` : "";
+  if (ap.days.length) h += `<div class="eyebrow">${esc(ap.name)}</div>${dayRows(ap)}`;
+  if (past.length) h += `<div class="eyebrow">Logged before</div>${past.map(w => opt("past", w.id, w.dayName, `${w.entries.length} exercises · ${esc(relDay(w.startedAt))}`, !D.dayId && D.dayName === w.dayName)).join("")}`;
+  progs.slice(1).forEach(p => { if (p.days.length) h += `<div class="eyebrow">${esc(p.name)}</div>${dayRows(p)}`; });
+  h += `<div class="eyebrow">Other</div>${opt("empty", "", "Empty workout", "Add exercises as you go", false)}`;
+  return h;
+}
+function openWkMenu(confirm) {
+  const head = $("#session .s-head"); if (!head || !D) return;
+  let m = $("#wkMenu");
+  if (!m) { m = document.createElement("div"); m.id = "wkMenu"; m.className = "wk-menu"; m.setAttribute("role", "listbox"); m.setAttribute("aria-label", "Choose workout"); head.appendChild(m); }
+  m.innerHTML = wkMenuHtml(confirm); m.scrollTop = 0;
+  const t = $("#session .s-name"); if (t) t.setAttribute("aria-expanded", "true");
+}
+function closeWkMenu() { const m = $("#wkMenu"); if (m) m.remove(); const t = $("#session .s-name"); if (t) t.setAttribute("aria-expanded", "false"); }
+function wkPick(k, id, ok) {
+  if (!D) return;
+  let name, entries, programId = null, dayId = null;
+  if (k === "day") {
+    let p = null, d = null; S.programs.forEach(pp => { const f = pp.days.find(x => x.id === id); if (f) { p = pp; d = f; } });
+    if (!d) return closeWkMenu();
+    if (D.dayId === d.id) return closeWkMenu();
+    name = d.name; programId = p.id; dayId = d.id; entries = () => d.items.map(it => newEntry(it.ex, it));
+  } else if (k === "past") {
+    const w = W.find(x => x.id === id); if (!w) return closeWkMenu();
+    name = w.dayName; programId = w.programId || null;
+    entries = () => w.entries.map(e => newEntry(e.ex, {...(findItemTemplate(e.ex) || {}), sets: e.sets.filter(s => !s.warm).length || 3}));
+  } else { name = "Workout"; entries = () => []; }
+  const n = wkEntered();
+  if (n && !ok) return openWkMenu({k, id, name: k === "empty" ? "an empty workout" : name, n});
+  Object.assign(D, {programId, dayId, dayName: name, entries: entries()});
+  saveDraft(); closeWkMenu(); renderSession();
+  const b = $("#session .s-body"); if (b) b.scrollTop = 0;
+  toast(`Switched to ${name}`);
+}
 function openSession() { swLoad(); sessionOpen = true; $("#session").hidden = false; document.body.style.overflow = "hidden"; renderSession(); clearInterval(clockT); clockT = setInterval(tickClock, 1000); }
 function closeSession() { sessionOpen = false; $("#session").hidden = true; document.body.style.overflow = ""; clearInterval(clockT); clearInterval(sw.t); render(); }
 function tickClock() { if (!D) return; $$('[data-live="elapsed"]').forEach(el => el.textContent = elapsed(D.startedAt)); }
@@ -2315,7 +2376,7 @@ function renderSession() {
   if (sessionSortable) { sessionSortable.destroy(); sessionSortable = null; }
   el.innerHTML = `<header class="s-head"><div class="s-head-in">
       <button class="icon-btn" data-act="s-min" aria-label="Minimize workout">${ICON.down}</button>
-      <div class="s-title"><h2>${esc(D.dayName)}</h2><div class="num"><span data-live="elapsed">${elapsed(D.startedAt)}</span> · <span id="sCount"></span></div></div>
+      <div class="s-title"><button class="s-name" data-act="wk-menu" aria-haspopup="listbox" aria-expanded="false" aria-label="Change workout: ${esc(D.dayName)}"><h2>${esc(D.dayName)}</h2>${ICON.down}</button><div class="num"><span data-live="elapsed">${elapsed(D.startedAt)}</span> · <span id="sCount"></span></div></div>
       <button class="btn primary sm" data-act="s-finish">Finish</button>
     </div><div class="s-progress"><i id="sProg" style="width:${Math.round(sessionProgress() * 100)}%"></i></div></header>
     <div class="s-body"><div class="s-body-in">
@@ -3204,6 +3265,9 @@ function updateTools() {
 
 // ---------- events ----------
 document.addEventListener("pointerdown", unlockAudio, {passive: true});
+// close the workout switcher on any tap outside it
+document.addEventListener("click", e => { if ($("#wkMenu") && !e.target.closest("#wkMenu,.s-name")) closeWkMenu(); }, true);
+document.addEventListener("keydown", e => { if (e.key === "Escape" && $("#wkMenu")) closeWkMenu(); });
 document.addEventListener("click", e => {
   const b = e.target.closest("[data-act],[data-tab]"); if (!b) return;
   const act = b.dataset.act || "tab", id = b.dataset.id;
@@ -3235,6 +3299,9 @@ document.addEventListener("click", e => {
     case "chart-mode": chartMode = b.dataset.m; $$("#chartSeg button").forEach(x => x.setAttribute("aria-pressed", x.dataset.m === chartMode)); sheetCtx && sheetCtx.chart && sheetCtx.chart(); break;
     // session
     case "s-min": closeSession(); break;
+    case "wk-menu": if ($("#wkMenu")) closeWkMenu(); else openWkMenu(); break;
+    case "wk-menu-close": closeWkMenu(); break;
+    case "wk-pick": wkPick(b.dataset.k, id, !!b.dataset.ok); break;
     case "s-finish": finishSheet(); break;
     case "s-save": saveWorkout(); break;
     case "s-cancel": openSheet(sheetHead("Discard workout?") + `<div class="sheet-b"><div class="confirm"><span>Everything logged in ${esc(D.dayName)} today will be lost. This can't be undone.</span><div class="acts"><button class="btn" data-act="close-sheet">Keep training</button><button class="btn danger" data-act="s-discard">Discard</button></div></div></div>`); break;
