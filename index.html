@@ -4160,6 +4160,10 @@ let themeMq = null;
 function applyTheme() {
   const look = S.look === "warm" || S.look === "sharp" ? S.look : "notebook";
   document.documentElement.dataset.look = look;
+  const suf = look === "warm" ? "" : "-" + look;
+  const ai = document.querySelector('link[rel="apple-touch-icon"]'), fi = document.querySelector('link[rel="icon"]');
+  if (ai) ai.setAttribute("href", "apple-touch-icon" + suf + ".png");
+  if (fi) fi.setAttribute("href", "icon-192" + suf + ".png");
   let dark = S.theme === "dark" || look === "sharp";
   if (S.theme === "auto" && look !== "sharp") { try { themeMq = themeMq || matchMedia("(prefers-color-scheme: dark)"); dark = themeMq.matches; } catch (e) {} }
   document.documentElement.dataset.lb = dark ? "dark" : "light";
